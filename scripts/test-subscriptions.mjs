@@ -981,10 +981,15 @@ assert.ok(
 )
 assert.match(commercialSource, /activateAnnualSubscription\(\{ database, attempt, payment \}\)/, 'aprovado ativa somente pelo backend')
 assert.match(statusRouteSource, /readSubscriptionAccessSummary\(database, uid\)/, 'frontend confirma pelo status backend')
-assert.match(statusRouteSource, /capabilities: summary\.capabilities/, 'status expõe somente a capacidade limitada da fixture')
+assert.match(statusRouteSource, /capabilities: summary\.capabilities/, 'status expõe capacidades calculadas pelo backend')
 assert.match(
   orderCreateRouteSource,
-  /const updates = \{[\s\S]*?pedidos\/\$\{id\}[\s\S]*?publicRequests\/\$\{id\}[\s\S]*?users\/\$\{uid\}\/clientFreeOrderUsed[\s\S]*?\}[\s\S]*?await database\.ref\(\)\.update\(updates\)/,
+  /const commercialUpdate = homologation\.allowed[\s\S]*?stagingHomologationOrders\/\$\{uid\}\/\$\{id\}[\s\S]*?users\/\$\{uid\}\/clientFreeOrderUsed/,
+  'homologação grava um marcador separado e preserva o consumo comercial fora da homologação',
+)
+assert.match(
+  orderCreateRouteSource,
+  /const updates = \{[\s\S]*?pedidos\/\$\{id\}[\s\S]*?publicRequests\/\$\{id\}[\s\S]*?\.\.\.commercialUpdate[\s\S]*?\}[\s\S]*?await database\.ref\(\)\.update\(updates\)/,
   'B/C: pedido, publicação e consumo da gratuidade usam um único update multipath atômico',
 )
 assert.ok(

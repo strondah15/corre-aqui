@@ -61,7 +61,10 @@ export async function respondLegacyAgendamento({ database, agendamento = {}, act
 
   if (nextStatus === 'aceito') {
     const subscriptionResult = await activateProfessionalTrial()
-    if (!subscriptionResult?.subscriptions?.professional?.canUseProfessionalFeatures) {
+    if (
+      subscriptionResult?.capabilities?.homologationAccess !== true
+      && !subscriptionResult?.subscriptions?.professional?.canUseProfessionalFeatures
+    ) {
       announceSubscriptionRequired({ kind: 'professional', reason: 'professional_subscription_required' })
       throw new Error('Assine o plano trimestral para aceitar novas solicitações.')
     }

@@ -132,6 +132,14 @@ O preço do catálogo vale para novos checkouts. O webhook valida renovações p
 
 Registros anuais existentes continuam reconhecidos até sua validade original, mas não são oferecidos para novas contratações.
 
+## Contas de homologação do Staging
+
+No Firebase `corre-aqui-staging`, instância `corre-aqui-staging-default-rtdb`, um operador autorizado pode adicionar `stagingHomologationAccounts/{uid}` com valor booleano `true` após confirmar o UID no Firebase Authentication. Para revogar, alterar o valor para `false`. A próxima verificação do backend aplica a alteração sem redeploy.
+
+O acesso é consultado apenas no Preview da branch `codex/staging/consolidated-2026-09-07` do projeto oficial. Ele cobre pedidos comuns ilimitados, contratação direta, agendamento e os benefícios dos planos Cliente e Corre/Profissional. O cartão de assinatura o identifica como **Acesso de homologação**. A autorização mantém o histórico comercial separado e preserva os 90 dias profissionais e a gratuidade do Cliente. Os pedidos criados nessa modalidade ficam marcados em `stagingHomologationOrders/{uid}/{pedidoId}` para que seus registros sejam preservados após a revogação, sem contar para a gratuidade.
+
+As duas raízes são privadas pelo padrão das Rules atuais. Gerenciar somente registros de UIDs confirmados e manter a configuração de checkout, as fixtures antigas e o ledger financeiro independentes.
+
 O checkout reutiliza `/api/planos/checkout` e cria uma autorização oficial em `/preapproval`, sem plano remoto associado. Preço, BRL, frequência de 3 meses e data inicial são definidos pelo servidor. O navegador precisa registrar consentimento explícito e nunca envia UID ou preço como autoridade.
 
 Para testar assinaturas, configure `MERCADO_PAGO_STAGING_BUYER_EMAIL` somente no Preview da branch `codex/staging/consolidated-2026-09-07`, com o e-mail da conta compradora de teste do Mercado Pago, do mesmo país e distinta do vendedor de teste. Entre no Corre Aqui com a conta Firebase que deve receber o benefício e conclua o checkout no Mercado Pago com a conta compradora e um cartão de teste. A tentativa e a assinatura continuam vinculadas ao UID verificado no servidor.

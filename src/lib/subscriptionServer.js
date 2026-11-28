@@ -11,6 +11,7 @@ import {
   resolveClientDirectRequestAccessWithFixture,
 } from './stagingSubscriptionFixtures.js'
 import { publicPaymentHistoryEntry, recurringCheckoutAmountInCents } from './recurringSubscriptions.js'
+import { getStagingHomologationAccess, STAGING_HOMOLOGATION_SOURCE } from './stagingHomologationAccess.js'
 
 async function readPaymentHistory(database, uid, kind) {
   const snapshot = await database.ref(`subscriptionPaymentHistory/${uid}/${kind}`).get()
@@ -40,6 +41,9 @@ async function readProfessionalRecurringAmount(database, uid, plan) {
 
 async function resolveClientDirectRequestAccess(database, account, uid, now, env = process.env) {
   const commercialAccess = canCreateClientDirectRequest(account, { now })
+  if ((await getStagingHomologationAccess(database, uid, env)).allowed) {
+    return { allowed: true, accessSource: STAGING_HOMOLOGATION_SOURCE, subscription: commercialAccess.subscription }
+  }
   if (commercialAccess.allowed) {
     return resolveClientDirectRequestAccessWithFixture({
       commercialAccess,
@@ -97,8 +101,12 @@ export function defaultClientSubscription(current = {}) {
   }
 }
 
-export async function ensureProfessionalTrial(database, uid, now = Date.now()) {
+async function readOrInitializeProfessionalTrial(database, uid, now, homologationAllowed) {
   const trialRef = database.ref(`users/${uid}/subscriptions/professional`)
+  if (homologationAllowed) {
+    const snapshot = await trialRef.get()
+    return getProfessionalSubscriptionStatus({ subscriptions: { professional: snapshot.val() } }, now)
+  }
   const result = await trialRef.transaction((current) => {
     const plan = current && typeof current === 'object' ? current : {}
     const status = getProfessionalSubscriptionStatus({ subscriptions: { professional: plan } }, now)
@@ -124,9 +132,15 @@ export async function ensureProfessionalTrial(database, uid, now = Date.now()) {
   return getProfessionalSubscriptionStatus({ subscriptions: { professional: plan } }, now)
 }
 
-export async function ensureProfessionalFeatureAccess(database, uid, now = Date.now()) {
-  const status = await ensureProfessionalTrial(database, uid, now)
-  if (!status.canUseProfessionalFeatures) {
+export async function ensureProfessionalTrial(database, uid, now = Date.now(), env = process.env) {
+  const homologation = await getStagingHomologationAccess(database, uid, env)
+  return readOrInitializeProfessionalTrial(database, uid, now, homologation.allowed)
+}
+
+export async function ensureProfessionalFeatureAccess(database, uid, now = Date.now(), env = process.env) {
+  const homologation = await getStagingHomologationAccess(database, uid, env)
+  const status = await readOrInitializeProfessionalTrial(database, uid, now, homologation.allowed)
+  if (!status.canUseProfessionalFeatures && !homologation.allowed) {
     const error = new Error('professional_subscription_required')
     error.status = 402
     error.subscription = status
@@ -189,6 +203,7 @@ export async function readSubscriptionAccessSummary(database, uid, now = Date.no
     subscriptions: { client, professional },
     capabilities: {
       clientDirectRequests: access.allowed === true,
+      ...(access.accessSource === STAGING_HOMOLOGATION_SOURCE && { homologationAccess: true }),
     },
   }
 }

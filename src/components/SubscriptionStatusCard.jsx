@@ -104,6 +104,7 @@ export default function SubscriptionStatusCard() {
   const [consent, setConsent] = useState({ client: false, professional: false })
   const [error, setError] = useState('')
   const checkoutBusyRef = useRef(false)
+  const homologationAccess = data?.capabilities?.homologationAccess === true
 
   const loadStatus = useCallback(async ({ quiet = false, expectedUid = auth.currentUser?.uid } = {}) => {
     if (!isSubscriptionSessionCurrent(expectedUid, auth.currentUser?.uid)) return
@@ -112,7 +113,7 @@ export default function SubscriptionStatusCard() {
     try {
       const result = await getSubscriptionStatus({ reconcile: true })
       if (!isSubscriptionSessionCurrent(expectedUid, auth.currentUser?.uid)) return
-      setData(result.subscriptions)
+      setData(result)
     } catch (statusError) {
       if (!isSubscriptionSessionCurrent(expectedUid, auth.currentUser?.uid)) return
       setError(statusError?.message || 'Não foi possível carregar sua assinatura agora.')
@@ -141,7 +142,7 @@ export default function SubscriptionStatusCard() {
   }, [loadStatus])
 
   const checkout = useCallback(async (productId) => {
-    if (checkoutBusyRef.current) return
+    if (homologationAccess || checkoutBusyRef.current) return
     checkoutBusyRef.current = true
     let redirecting = false
     setCheckoutLoading(productId)
@@ -167,7 +168,7 @@ export default function SubscriptionStatusCard() {
         setCheckoutLoading('')
       }
     }
-  }, [consent])
+  }, [consent, homologationAccess])
 
   const cancelRenewal = useCallback(async (kind) => {
     if (cancelLoading) return
@@ -192,7 +193,7 @@ export default function SubscriptionStatusCard() {
     )
   }
 
-  if (!data) {
+  if (!data?.subscriptions) {
     return (
       <section className="rounded-[24px] border border-rose-200 bg-white p-4 text-slate-950 dark:border-rose-400/20 dark:bg-slate-950 dark:text-white">
         <h2 className="text-lg font-black">Assinatura</h2>
@@ -202,8 +203,8 @@ export default function SubscriptionStatusCard() {
     )
   }
 
-  const client = data.client || {}
-  const professional = data.professional || {}
+  const client = data.subscriptions.client || {}
+  const professional = data.subscriptions.professional || {}
   const clientPrice = formatSubscriptionPrice(CLIENT_QUARTERLY_PRICE_CENTS)
   const professionalPrice = formatSubscriptionPrice(PROFESSIONAL_QUARTERLY_PRICE_CENTS)
   const professionalRecurringPrice = professional.recurringAmountInCents
@@ -224,7 +225,28 @@ export default function SubscriptionStatusCard() {
     || ['pending_authorization', 'pending_payment', 'payment_failed'].includes(professional.status)
     || professional.renewalStatus === 'awaiting_authorization'
   )
-  const checkoutDisabled = Boolean(checkoutLoading)
+  const renderCheckout = (kind, label) => {
+    if (homologationAccess) return null
+    const isProfessional = kind === 'professional'
+    const productId = isProfessional ? PROFESSIONAL_QUARTERLY_PRODUCT_ID : CLIENT_QUARTERLY_PRODUCT_ID
+    return (
+      <>
+        <ConsentControl
+          checked={consent[kind]}
+          onChange={(checked) => setConsent((value) => ({ ...value, [kind]: checked }))}
+          price={isProfessional ? professionalPrice : clientPrice}
+        />
+        <PlanButton
+          tone={isProfessional ? 'emerald' : 'blue'}
+          loading={checkoutLoading === productId}
+          disabled={Boolean(checkoutLoading) || !consent[kind]}
+          onClick={() => checkout(productId)}
+        >
+          {label}
+        </PlanButton>
+      </>
+    )
+  }
 
   return (
     <section data-subscription-area className="rounded-[26px] border border-blue-100 bg-white p-4 text-slate-950 shadow-[0_16px_40px_rgba(37,99,235,0.08)] dark:border-white/10 dark:bg-slate-950 dark:text-white md:p-5">
@@ -237,20 +259,24 @@ export default function SubscriptionStatusCard() {
         <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-[#ffd91a] text-lg font-black text-blue-950 shadow-[0_10px_24px_rgba(245,158,11,0.22)]" aria-hidden="true">✓</span>
       </div>
 
+      {homologationAccess ? (
+        <div className="mt-4 rounded-2xl border border-blue-100 bg-blue-50 p-3 text-blue-950">
+          <StatusBadge>Acesso de homologação</StatusBadge>
+          <p className="mt-2 text-xs font-semibold">Pedidos ilimitados e benefícios dos planos Cliente e Corre/Profissional durante os testes.</p>
+        </div>
+      ) : null}
+
       <div className="mt-4 grid gap-3 md:grid-cols-2">
         <PlanShell icon="C" title="Plano Cliente" subtitle="Para continuar criando pedidos">
           {clientPending ? (
             <>
               <StatusBadge tone={client.paymentFailed ? 'rose' : 'amber'}>{client.paymentFailed ? 'Pagamento recusado' : client.autoRenew ? 'Aguardando pagamento' : 'Aguardando autorização'}</StatusBadge>
               <div className="mt-3 text-xl font-black">{client.autoRenew ? 'Assinatura trimestral autorizada' : 'Autorização ainda não concluída'}</div>
-              <p className="mt-2 text-xs font-semibold text-slate-500">{client.paymentFailed ? 'O Mercado Pago controla as novas tentativas de cobrança.' : client.autoRenew ? 'O acesso pago será liberado somente após a confirmação do pagamento.' : 'Continue no Mercado Pago para escolher o meio compatível e autorizar a renovação.'}</p>
-              {client.nextPaymentDate ? <p className="mt-2 text-xs font-black">Próxima tentativa: {dateLabel(client.nextPaymentDate)}</p> : null}
-              {!client.autoRenew ? (
-                <>
-                  <ConsentControl checked={consent.client} onChange={(checked) => setConsent((value) => ({ ...value, client: checked }))} price={clientPrice} />
-                  <PlanButton loading={checkoutLoading === CLIENT_QUARTERLY_PRODUCT_ID} disabled={checkoutDisabled || !consent.client} onClick={() => checkout(CLIENT_QUARTERLY_PRODUCT_ID)}>Continuar autorização</PlanButton>
-                </>
+              {(!homologationAccess || client.paymentFailed || client.autoRenew) ? (
+                <p className="mt-2 text-xs font-semibold text-slate-500">{client.paymentFailed ? 'O Mercado Pago controla as novas tentativas de cobrança.' : client.autoRenew ? 'O acesso pago será liberado somente após a confirmação do pagamento.' : 'Continue no Mercado Pago para escolher o meio compatível e autorizar a renovação.'}</p>
               ) : null}
+              {client.nextPaymentDate ? <p className="mt-2 text-xs font-black">Próxima tentativa: {dateLabel(client.nextPaymentDate)}</p> : null}
+              {!client.autoRenew ? renderCheckout('client', 'Continuar autorização') : null}
               <PlanButton tone="rose" loading={cancelLoading === 'client'} disabled={Boolean(cancelLoading || checkoutLoading)} onClick={() => cancelRenewal('client')}>Cancelar renovação automática</PlanButton>
               <PaymentHistory entries={client.paymentHistory} />
             </>
@@ -269,8 +295,7 @@ export default function SubscriptionStatusCard() {
               ) : (
                 <>
                   <StatusBadge tone="amber">{client.plan === 'annual' ? 'Benefício anual preservado' : 'Renovação automática desativada'}</StatusBadge>
-                  <ConsentControl checked={consent.client} onChange={(checked) => setConsent((value) => ({ ...value, client: checked }))} price={clientPrice} />
-                  <PlanButton loading={checkoutLoading === CLIENT_QUARTERLY_PRODUCT_ID} disabled={checkoutDisabled || !consent.client} onClick={() => checkout(CLIENT_QUARTERLY_PRODUCT_ID)}>Ativar renovação trimestral</PlanButton>
+                  {renderCheckout('client', 'Ativar renovação trimestral')}
                 </>
               )}
               <PaymentHistory entries={client.paymentHistory} />
@@ -278,27 +303,29 @@ export default function SubscriptionStatusCard() {
           ) : clientExpired ? (
             <>
               <StatusBadge tone="rose">Assinatura vencida</StatusBadge>
-              <div className="mt-3 text-xl font-black">Assine por {clientPrice}/3 meses</div>
+              {!homologationAccess ? <div className="mt-3 text-xl font-black">Assine por {clientPrice}/3 meses</div> : null}
               {client.expiresAt ? <p className="mt-2 text-xs font-semibold text-slate-500 dark:text-slate-400">Venceu em {dateLabel(client.expiresAt)}</p> : null}
-              <ConsentControl checked={consent.client} onChange={(checked) => setConsent((value) => ({ ...value, client: checked }))} price={clientPrice} />
-              <PlanButton loading={checkoutLoading === CLIENT_QUARTERLY_PRODUCT_ID} disabled={checkoutDisabled || !consent.client} onClick={() => checkout(CLIENT_QUARTERLY_PRODUCT_ID)}>Autorizar assinatura trimestral</PlanButton>
+              {renderCheckout('client', 'Autorizar assinatura trimestral')}
               <PaymentHistory entries={client.paymentHistory} />
             </>
           ) : client.freeOrderUsed ? (
             <>
               <StatusBadge tone="amber">1º pedido utilizado</StatusBadge>
-              <div className="mt-3 text-xl font-black">Continue por {clientPrice}/3 meses</div>
-              <p className="mt-2 text-xs font-semibold text-slate-500 dark:text-slate-400">Pedidos ilimitados durante a vigência, sem comissão.</p>
-              <ConsentControl checked={consent.client} onChange={(checked) => setConsent((value) => ({ ...value, client: checked }))} price={clientPrice} />
-              <PlanButton loading={checkoutLoading === CLIENT_QUARTERLY_PRODUCT_ID} disabled={checkoutDisabled || !consent.client} onClick={() => checkout(CLIENT_QUARTERLY_PRODUCT_ID)}>Autorizar assinatura trimestral</PlanButton>
+              {!homologationAccess ? (
+                <>
+                  <div className="mt-3 text-xl font-black">Continue por {clientPrice}/3 meses</div>
+                  <p className="mt-2 text-xs font-semibold text-slate-500 dark:text-slate-400">Pedidos ilimitados durante a vigência, sem comissão.</p>
+                </>
+              ) : null}
+              {renderCheckout('client', 'Autorizar assinatura trimestral')}
               <PaymentHistory entries={client.paymentHistory} />
             </>
           ) : (
             <>
               <StatusBadge tone="blue">1º pedido grátis</StatusBadge>
               <div className="mt-3 text-xl font-black">Sua gratuidade está disponível</div>
-              <p className="mt-2 text-xs font-semibold text-slate-500 dark:text-slate-400">Ela só é utilizada quando um pedido é realmente publicado.</p>
-              <div className="mt-4 rounded-2xl border border-blue-100 bg-white/75 px-3 py-2.5 text-xs font-bold text-blue-900 dark:border-white/10 dark:bg-white/5 dark:text-blue-100">Depois: {clientPrice} a cada 3 meses</div>
+              <p className="mt-2 text-xs font-semibold text-slate-500 dark:text-slate-400">{homologationAccess ? 'A homologação preserva seu primeiro pedido grátis.' : 'Ela só é utilizada quando um pedido é realmente publicado.'}</p>
+              {!homologationAccess ? <div className="mt-4 rounded-2xl border border-blue-100 bg-white/75 px-3 py-2.5 text-xs font-bold text-blue-900 dark:border-white/10 dark:bg-white/5 dark:text-blue-100">Depois: {clientPrice} a cada 3 meses</div> : null}
             </>
           )}
         </PlanShell>
@@ -311,15 +338,10 @@ export default function SubscriptionStatusCard() {
               {professional.trialActive ? <p className="mt-2 text-xs font-semibold text-slate-500">Seu acesso gratuito continua até {dateLabel(professional.trialEndsAt)}.</p> : null}
               {professional.nextPaymentDate ? <p className="mt-2 text-xs font-black">Próxima cobrança: {dateLabel(professional.nextPaymentDate)}</p> : null}
               {professionalRecurringPrice ? <p className="mt-2 text-xs font-semibold text-slate-500">Valor da autorização: {professionalRecurringPrice} a cada 3 meses.</p> : null}
-              {professionalPreviousPrice && !professional.autoRenew ? (
+              {!homologationAccess && professionalPreviousPrice && !professional.autoRenew ? (
                 <p className="mt-2 text-xs font-semibold text-slate-500">Para contratar por {professionalPrice}, cancele a autorização anterior.</p>
               ) : null}
-              {!professional.autoRenew && !professionalPreviousPrice ? (
-                <>
-                  <ConsentControl checked={consent.professional} onChange={(checked) => setConsent((value) => ({ ...value, professional: checked }))} price={professionalPrice} />
-                  <PlanButton tone="emerald" loading={checkoutLoading === PROFESSIONAL_QUARTERLY_PRODUCT_ID} disabled={checkoutDisabled || !consent.professional} onClick={() => checkout(PROFESSIONAL_QUARTERLY_PRODUCT_ID)}>Continuar autorização</PlanButton>
-                </>
-              ) : null}
+              {!professional.autoRenew && !professionalPreviousPrice ? renderCheckout('professional', 'Continuar autorização') : null}
               <PlanButton tone="rose" loading={cancelLoading === 'professional'} disabled={Boolean(cancelLoading || checkoutLoading)} onClick={() => cancelRenewal('professional')}>Cancelar renovação automática</PlanButton>
               <PaymentHistory entries={professional.paymentHistory} />
             </>
@@ -339,8 +361,7 @@ export default function SubscriptionStatusCard() {
               ) : (
                 <>
                   <StatusBadge tone="amber">{professional.plan === 'annual' ? 'Benefício anual preservado' : 'Renovação automática desativada'}</StatusBadge>
-                  <ConsentControl checked={consent.professional} onChange={(checked) => setConsent((value) => ({ ...value, professional: checked }))} price={professionalPrice} />
-                  <PlanButton tone="emerald" loading={checkoutLoading === PROFESSIONAL_QUARTERLY_PRODUCT_ID} disabled={checkoutDisabled || !consent.professional} onClick={() => checkout(PROFESSIONAL_QUARTERLY_PRODUCT_ID)}>Ativar renovação trimestral</PlanButton>
+                  {renderCheckout('professional', 'Ativar renovação trimestral')}
                 </>
               )}
               <PaymentHistory entries={professional.paymentHistory} />
@@ -353,27 +374,24 @@ export default function SubscriptionStatusCard() {
               </div>
               <div className="mt-3 text-2xl font-black">{professional.daysRemaining} dias restantes</div>
               <p className="mt-2 text-sm font-black">Grátis até {dateLabel(professional.trialEndsAt)}</p>
-              <p className="mt-2 text-xs font-semibold text-slate-500 dark:text-slate-400">Se autorizar a renovação, o plano de {professionalPrice} a cada 3 meses começa após o período grátis.</p>
-              <ConsentControl checked={consent.professional} onChange={(checked) => setConsent((value) => ({ ...value, professional: checked }))} price={professionalPrice} />
-              <PlanButton tone="emerald" loading={checkoutLoading === PROFESSIONAL_QUARTERLY_PRODUCT_ID} disabled={checkoutDisabled || !consent.professional} onClick={() => checkout(PROFESSIONAL_QUARTERLY_PRODUCT_ID)}>Autorizar após o período grátis</PlanButton>
+              {!homologationAccess ? <p className="mt-2 text-xs font-semibold text-slate-500 dark:text-slate-400">Se autorizar a renovação, o plano de {professionalPrice} a cada 3 meses começa após o período grátis.</p> : null}
+              {renderCheckout('professional', 'Autorizar após o período grátis')}
             </>
           ) : professional.status === 'expired' ? (
             <>
               <StatusBadge tone="rose">{professionalPaidExpired ? 'Assinatura vencida' : 'Período grátis encerrado'}</StatusBadge>
-              <div className="mt-3 text-xl font-black">{professionalPaidExpired ? `Renove por ${professionalPrice}/3 meses` : `Continue por ${professionalPrice}/3 meses`}</div>
+              {!homologationAccess ? <div className="mt-3 text-xl font-black">{professionalPaidExpired ? `Renove por ${professionalPrice}/3 meses` : `Continue por ${professionalPrice}/3 meses`}</div> : null}
               {professional.expiresAt ? <p className="mt-2 text-xs font-semibold text-slate-500 dark:text-slate-400">Venceu em {dateLabel(professional.expiresAt)}</p> : professional.trialEndsAt ? <p className="mt-2 text-xs font-semibold text-slate-500 dark:text-slate-400">Período encerrado em {dateLabel(professional.trialEndsAt)}</p> : null}
-              <ConsentControl checked={consent.professional} onChange={(checked) => setConsent((value) => ({ ...value, professional: checked }))} price={professionalPrice} />
-              <PlanButton tone="emerald" loading={checkoutLoading === PROFESSIONAL_QUARTERLY_PRODUCT_ID} disabled={checkoutDisabled || !consent.professional} onClick={() => checkout(PROFESSIONAL_QUARTERLY_PRODUCT_ID)}>Autorizar assinatura trimestral</PlanButton>
+              {renderCheckout('professional', 'Autorizar assinatura trimestral')}
               <PaymentHistory entries={professional.paymentHistory} />
             </>
           ) : (
             <>
               <StatusBadge tone="blue">90 dias grátis</StatusBadge>
               <div className="mt-3 text-xl font-black">Período grátis disponível</div>
-              <p className="mt-2 text-xs font-semibold text-slate-500 dark:text-slate-400">Começa quando você entrar pela primeira vez em Trabalhar.</p>
-              <p className="mt-2 text-xs font-semibold text-slate-500 dark:text-slate-400">Depois: {professionalPrice} a cada 3 meses.</p>
-              <ConsentControl checked={consent.professional} onChange={(checked) => setConsent((value) => ({ ...value, professional: checked }))} price={professionalPrice} />
-              <PlanButton tone="emerald" loading={checkoutLoading === PROFESSIONAL_QUARTERLY_PRODUCT_ID} disabled={checkoutDisabled || !consent.professional} onClick={() => checkout(PROFESSIONAL_QUARTERLY_PRODUCT_ID)}>Iniciar período grátis e autorizar</PlanButton>
+              <p className="mt-2 text-xs font-semibold text-slate-500 dark:text-slate-400">{homologationAccess ? 'A homologação preserva seu período grátis.' : 'Começa quando você entrar pela primeira vez em Trabalhar.'}</p>
+              {!homologationAccess ? <p className="mt-2 text-xs font-semibold text-slate-500 dark:text-slate-400">Depois: {professionalPrice} a cada 3 meses.</p> : null}
+              {renderCheckout('professional', 'Iniciar período grátis e autorizar')}
             </>
           )}
         </PlanShell>

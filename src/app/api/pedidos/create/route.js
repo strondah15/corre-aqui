@@ -10,6 +10,7 @@ import {
   validateNormalClientOrderRequest,
 } from '@/lib/subscriptions'
 import { defaultClientSubscription } from '@/lib/subscriptionServer'
+import { getStagingHomologationAccess, STAGING_HOMOLOGATION_SOURCE } from '@/lib/stagingHomologationAccess'
 
 export const runtime = 'nodejs'
 
@@ -94,14 +95,20 @@ export async function POST(request) {
     const now = Date.now()
     lockRef = await acquireLock(database, uid, requestId, now)
 
-    const [accountSnapshot, ordersSnapshot] = await Promise.all([
+    const homologation = await getStagingHomologationAccess(database, uid)
+    const [accountSnapshot, ordersSnapshot, homologationOrders] = await Promise.all([
       database.ref(`users/${uid}`).get(),
-      database.ref('pedidos').orderByChild('criador/id').equalTo(uid).get(),
+      homologation.allowed ? null : database.ref('pedidos').orderByChild('criador/id').equalTo(uid).get(),
+      homologation.staging && !homologation.allowed ? database.ref(`stagingHomologationOrders/${uid}`).get() : null,
     ])
     const account = accountSnapshot.val() || {}
-    const orders = Object.values(ordersSnapshot.val() || {}).filter(Boolean)
+    // Keep test orders out of first-free eligibility even after access is removed.
+    const testOrders = homologationOrders?.val() || {}
+    const orders = Object.entries(ordersSnapshot?.val() || {})
+      .filter(([orderId, order]) => order && testOrders[orderId] !== true)
+      .map(([, order]) => order)
     const hasOpenOrder = orders.some((order) => !isTerminalOrderStatus(order?.status))
-    const access = canCreateClientOrder(account, {
+    const access = homologation.allowed ? { allowed: true, reason: STAGING_HOMOLOGATION_SOURCE } : canCreateClientOrder(account, {
       now,
       hasExistingOrder: orders.length > 0,
       hasOpenOrder,
@@ -136,12 +143,16 @@ export async function POST(request) {
     const stamp = createPublicationStamp({ pedido: payload, pedidoId: id, now })
     payload.publicacao = stamp
 
-    const clientPlan = defaultClientSubscription(account?.subscriptions?.client || {})
+    const commercialUpdate = homologation.allowed
+      ? { [`stagingHomologationOrders/${uid}/${id}`]: true }
+      : {
+          [`users/${uid}/clientFreeOrderUsed`]: true,
+          [`users/${uid}/subscriptions/client`]: defaultClientSubscription(account?.subscriptions?.client || {}),
+        }
     const updates = {
       [`pedidos/${id}`]: payload,
       [`publicRequests/${id}`]: publication,
-      [`users/${uid}/clientFreeOrderUsed`]: true,
-      [`users/${uid}/subscriptions/client`]: clientPlan,
+      ...commercialUpdate,
       [`clientOrderCreationLocks/${uid}`]: {
         requestId,
         status: 'completed',
@@ -156,7 +167,7 @@ export async function POST(request) {
       ok: true,
       order: payload,
       accessReason: access.reason,
-      subscription: getClientSubscriptionStatus({ ...account, clientFreeOrderUsed: true }),
+      subscription: getClientSubscriptionStatus(homologation.allowed ? account : { ...account, clientFreeOrderUsed: true }),
     }, { headers })
   } catch (error) {
     if (lockRef) {

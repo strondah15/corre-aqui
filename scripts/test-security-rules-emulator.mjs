@@ -1118,6 +1118,9 @@ try {
       origin: 'https://staging.example.test',
     },
   }
+  await assertFails(get(ref(clientDb, `stagingHomologationAccounts/${CLIENT}`)))
+  await assertFails(set(ref(clientDb, `stagingHomologationAccounts/${CLIENT}`), true))
+  await assertFails(set(ref(clientDb, `stagingHomologationOrders/${CLIENT}/earlier-order`), true))
   await assertSucceeds(update(ref(clientDb), pushRegistration))
   await assertFails(update(ref(workerDb), pushRegistration))
   await assertFails(get(ref(workerDb, `userPrivate/${CLIENT}/pushTokens/${pushTokenKey}`)))
