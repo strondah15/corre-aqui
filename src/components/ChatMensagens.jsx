@@ -20,6 +20,8 @@ import { scheduleConversationActivity } from '@/lib/conversationActivity'
 import { transitionPrivateAttendance } from '@/lib/privateAttendance'
 import { contabilizarAtendimentoFinalizado } from '@/lib/atendimentoRewards'
 import AttendanceProgress from '@/components/AttendanceProgress'
+import AttendanceNegotiation from '@/components/AttendanceNegotiation'
+import { attendancePricePresentation } from '@/lib/attendancePricing'
 
 const chatOpenTipSessionKeys = new Set()
 
@@ -68,22 +70,6 @@ function formatarUltimaPresenca(value) {
   if (horas < 24) return `Visto ha ${horas} h`
   if (horas < 48) return 'Visto ontem'
   return `Visto ha ${Math.floor(horas / 24)} d`
-}
-
-function getValorPedido(value) {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : 0
-  const normalized = String(value || '')
-    .replace(/[^\d,.-]/g, '')
-    .replace(/\./g, '')
-    .replace(',', '.')
-  const n = Number(normalized)
-  return Number.isFinite(n) ? n : 0
-}
-
-function formatarValorPedido(value) {
-  const n = getValorPedido(value)
-  if (!n) return 'Combinar valor'
-  return n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
 }
 
 function formatarDataPedido(value) {
@@ -1553,7 +1539,7 @@ export default function ChatMensagens({
     isParticipant: souClienteAtendimento || souTrabalhadorAtendimento || outroUser?.privateRequestParticipant === true,
   })
   const pedidoTituloChat = atendimento?.titulo || atendimento?.servicoTitulo || pedidoTitulo || 'Serviço'
-  const pedidoValorChat = formatarValorPedido(atendimento?.valor)
+  const pedidoValorChat = attendancePricePresentation(atendimento)
   const pedidoDataChat = formatarDataPedido(atendimento?.atendimentoIniciadoEm || atendimento?.aceitoEm || atendimento?.criadoEm || atendimento?.createdAt)
   const categoriaMeta = getCategoryById(
     atendimento?.categoriaId || atendimento?.categoria || atendimento?.category || atendimento?.categoriaNome || atendimento?.categoriaLabel
@@ -1753,7 +1739,7 @@ export default function ChatMensagens({
               ) : null}
               <div className="truncate text-[14px] font-black leading-tight text-white sm:text-base">{nomeServicoCurto}</div>
               <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[10px] font-black text-slate-400 sm:text-[11px]">
-                <span className="shrink-0 text-emerald-400">{pedidoValorChat || 'Combinar valor'}</span>
+                <span className="truncate text-emerald-400" title={pedidoValorChat.label}>{pedidoValorChat.value}</span>
                 <span className="text-slate-600">•</span>
                 <span className="truncate">{pedidoStatusMeta.label}</span>
               </div>
@@ -1801,6 +1787,17 @@ export default function ChatMensagens({
         onRate={() => acionarEtapaAtendimento(acaoAtendimento)}
       /> : null}
 
+      {atendimento && pedidoId && (souClienteAtendimento || souTrabalhadorAtendimento) ? (
+        <AttendanceNegotiation
+          key={`${meuId}:${conversationContextKind}:${pedidoId}`}
+          record={atendimento}
+          attendanceId={pedidoId}
+          kind={conversationContextKind}
+          uid={meuId}
+          isProfessional={souTrabalhadorAtendimento}
+        />
+      ) : null}
+
       <div
         ref={chatRef}
         onScroll={(event) => {
@@ -1838,7 +1835,7 @@ export default function ChatMensagens({
               </div>
               <div className="mt-2 text-base font-black text-white sm:mt-4 sm:text-lg">Combine tudo por aqui</div>
               <p className="mt-1 text-xs leading-relaxed text-slate-400 sm:mt-2 sm:text-sm">
-                Horário, endereço, valor final e qualquer detalhe do serviço ficam registrados na conversa.
+                Combine os detalhes na conversa. Para registrar o valor do serviço, use a proposta.
               </p>
             </div>
           </div>

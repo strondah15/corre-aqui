@@ -38,6 +38,8 @@ import {
   getPushDeviceState,
   registerPushDevice,
 } from '../src/lib/pushDeviceRegistryServer.js'
+import { changeAttendanceNegotiation } from '../src/lib/attendanceNegotiationServer.js'
+import { attendanceEarning } from '../src/lib/attendanceEarnings.js'
 
 const PROJECT_ID = 'demo-corre-aqui-security'
 const rawHost = String(process.env.FIREBASE_DATABASE_EMULATOR_HOST || '')
@@ -957,6 +959,94 @@ try {
   await assertFails(set(ref(outsiderDb, 'chats/order-chat/message-outsider'), message(OUTSIDER, 'Terceiro', chatTime + 2)))
   await assertFails(set(ref(clientDb, 'chats/order-chat/message-spoof'), message(WORKER, 'Profissional B', chatTime + 3)))
 
+  const negotiationPath = 'pedidos/order-flow/atendimento/negociacao'
+  const changePrice = (uid, command) => changeAttendanceNegotiation({ database: adminDatabase, uid, command })
+  const offer = (proposalId, amountCents, overrides = {}) => ({
+    attendanceId: 'order-flow', kind: 'pedido', action: 'propose', expectedRevision: 0, proposalId, amountCents, ...overrides,
+  })
+  const decision = (command, action, expectedRevision) => ({
+    attendanceId: command.attendanceId, kind: command.kind, proposalId: command.proposalId, action, expectedRevision,
+  })
+  const lead = offer('price_proposal_first_A', 10590)
+  const other = offer('price_proposal_first_B', 11099)
+  await adminDatabase.ref(negotiationPath).set({ versao: 1, revisao: 0 })
+  await assert.rejects(changePrice(OUTSIDER, lead), { code: 'negotiation_not_authorized' })
+  await assert.rejects(changePrice(CLIENT, lead), { code: 'negotiation_not_authorized' })
+  await assert.rejects(changePrice(WORKER, { ...lead, amountCents: 10.59 }), { code: 'invalid_service_amount' })
+  const concurrentOffers = await Promise.allSettled([changePrice(WORKER, lead), changePrice(WORKER, other)])
+  assert.equal(concurrentOffers.filter((result) => result.status === 'fulfilled').length, 1)
+  assert.equal(concurrentOffers.find((result) => result.status === 'rejected').reason.code, 'negotiation_changed')
+  const winningOffer = concurrentOffers[0].status === 'fulfilled' ? lead : other
+  const pendingPrice = (await assertSucceeds(get(ref(clientDb, negotiationPath)))).val()
+  assert.equal(pendingPrice.pendenteId, winningOffer.proposalId)
+  assert.deepEqual(Object.keys(pendingPrice.propostas), [winningOffer.proposalId])
+  assert.equal((await changePrice(WORKER, winningOffer)).duplicate, true)
+  assert.equal(attendanceEarning((await adminDatabase.ref('pedidos/order-flow').get()).val(), 'pedido'), null)
+  await assertFails(get(ref(outsiderDb, negotiationPath)))
+  await assertFails(get(ref(anonymousDb, negotiationPath)))
+  await assertFails(remove(ref(clientDb, negotiationPath)))
+  await assertFails(set(ref(workerDb, `${negotiationPath}/acordoId`), winningOffer.proposalId))
+  await assertFails(update(ref(clientDb), {
+    [`${negotiationPath}/propostas/${winningOffer.proposalId}/status`]: 'aceita',
+    'pedidos/order-flow/atualizadoEm': Date.now(),
+  }))
+
+  const accept = decision(winningOffer, 'accept', 1)
+  await assert.rejects(changePrice(WORKER, accept), { code: 'negotiation_not_authorized' })
+  const concurrentAcceptances = await Promise.all([changePrice(CLIENT, accept), changePrice(CLIENT, accept)])
+  assert.deepEqual(concurrentAcceptances.map((result) => result.duplicate).sort(), [false, true])
+  assert.equal(concurrentAcceptances[0].negotiation.revisao, 2)
+  assert.equal(attendanceEarning((await adminDatabase.ref('pedidos/order-flow').get()).val(), 'pedido').amountCents, winningOffer.amountCents)
+  const amendment = offer('price_proposal_update_A', 15000, { expectedRevision: 2 })
+  await changePrice(WORKER, amendment)
+  const replacement = offer('price_proposal_update_B', 17000, { expectedRevision: 3 })
+  await changePrice(WORKER, replacement)
+  await assert.rejects(changePrice(CLIENT, decision(amendment, 'accept', 3)), { code: 'negotiation_changed' })
+  const refused = (await changePrice(CLIENT, decision(replacement, 'reject', 4))).negotiation
+  assert.equal(refused.propostas[amendment.proposalId].status, 'substituida')
+  assert.equal(refused.propostas[replacement.proposalId].status, 'recusada')
+  assert.equal(refused.acordoId, winningOffer.proposalId)
+  const finalOffer = offer('price_proposal_update_C', 16501, { expectedRevision: 5 })
+  await changePrice(WORKER, finalOffer)
+  const revisedAgreement = (await changePrice(CLIENT, decision(finalOffer, 'accept', 6))).negotiation
+  assert.equal(revisedAgreement.acordoId, finalOffer.proposalId)
+  assert.equal(revisedAgreement.propostas[winningOffer.proposalId].valorCentavos, winningOffer.amountCents)
+  assert.equal(revisedAgreement.propostas[winningOffer.proposalId].status, 'aceita')
+
+  const schedulePath = 'privateRequests/private-price'
+  await adminDatabase.ref(schedulePath).set({
+    id: 'private-price', tipo: 'agendamento', status: 'agendado', clienteId: CLIENT, profissionalId: WORKER, data: '2026-12-10', hora: '09:00',
+    privado: true, publico: false, valor: 'Sob orçamento', atendimento: { negociacao: { versao: 1, revisao: 0 } },
+  })
+  const scheduleOffer = offer('price_proposal_private_A', 12500, { attendanceId: 'private-price', kind: 'privateRequest' })
+  await assert.rejects(changePrice(WORKER, scheduleOffer), { code: 'negotiation_not_authorized' })
+  await adminDatabase.ref('privateRequestResponses/private-price').set({
+    requestId: 'private-price', status: 'agendado', previousStatus: 'pendente', clienteId: CLIENT, profissionalId: WORKER, committed: true, respondedBy: WORKER,
+  })
+  await changePrice(WORKER, scheduleOffer)
+  await changePrice(CLIENT, decision(scheduleOffer, 'accept', 1))
+  const savedSchedule = (await assertSucceeds(get(ref(clientDb, schedulePath)))).val()
+  await assertFails(get(ref(outsiderDb, `${schedulePath}/atendimento/negociacao`)))
+  await assertFails(set(ref(workerDb, `${schedulePath}/atendimento/negociacao/revisao`), 99))
+  assert.deepEqual(attendanceEarning(savedSchedule, 'privateRequest'), {
+    state: 'previsto', amountCents: 12500, date: Date.parse('2026-12-10T09:00:00-03:00'),
+  })
+
+  const pricedService = await createProfessionalService({
+    database: adminDatabase, uid: WORKER, operationId: 'priced-service-emulator-A',
+    input: professionalServiceInput({ modalidadePreco: 'estimado', precoCentavos: 13501 }),
+  })
+  assert.equal(pricedService.service.precoCentavos, 13501)
+  const pricedPath = `professionalServices/${WORKER}/${pricedService.service.id}`
+  assert.equal((await assertSucceeds(get(ref(outsiderDb, pricedPath)))).val().modalidadePreco, 'estimado')
+  await assertFails(set(ref(workerDb, `${pricedPath}/precoCentavos`), 2))
+  const quoteService = await editProfessionalService({
+    database: adminDatabase, uid: WORKER, serviceId: pricedService.service.id, expectedRevision: 1,
+    operationId: 'priced-service-emulator-B', input: { modalidadePreco: 'sob_orcamento' },
+  })
+  assert.equal(quoteService.service.faixaPreco, 'Sob orçamento')
+  assert.equal(quoteService.service.precoCentavos, undefined)
+
   const enRouteTime = Date.now()
   const enRouteActor = actor(WORKER, 'Profissional B')
   await assertFails(update(ref(workerDb), {
@@ -1024,13 +1114,24 @@ try {
   }))
   await assertFails(update(ref(clientDb, 'pedidos/order-flow'), { descricao: 'mutação após finalização' }))
   await assertFails(remove(ref(clientDb, 'pedidos/order-flow')))
+  const completedPrice = (await assertSucceeds(get(ref(workerDb, 'pedidos/order-flow')))).val()
+  assert.equal(completedPrice.status, 'finalizado')
+  assert.deepEqual(completedPrice.atendimento.negociacao, revisedAgreement)
+  assert.deepEqual(attendanceEarning(completedPrice, 'pedido'), {
+    state: 'realizado', amountCents: finalOffer.amountCents, date: finalizedTime,
+  })
+  await assert.rejects(changePrice(WORKER, offer('price_proposal_closed_A', 11000, { expectedRevision: 7 })), {
+    code: 'attendance_closed_for_negotiation',
+  })
 
+  const cancelOffer = offer('price_proposal_cancel_A', 10900, { attendanceId: 'order-cancel' })
+  await changePrice(WORKER, cancelOffer)
   const cancelTime = Date.now()
   await assertFails(update(ref(outsiderDb), {
     'pedidos/order-cancel/status': 'cancelado',
     'pedidos/order-cancel/canceladoEm': cancelTime,
   }))
-  await assertSucceeds(update(ref(clientDb), {
+  const cancelRace = await Promise.allSettled([changePrice(CLIENT, decision(cancelOffer, 'accept', 1)), assertSucceeds(update(ref(clientDb), {
     'pedidos/order-cancel/status': 'cancelado',
     'pedidos/order-cancel/atendimento/canceladoEm': cancelTime,
     'pedidos/order-cancel/atendimento/canceladoPor': clientActor,
@@ -1041,7 +1142,15 @@ try {
     'pedidos/order-cancel/motivo': 'Cliente desistiu do atendimento',
     'pedidos/order-cancel/atualizadoEm': cancelTime,
     'pedidos/order-cancel/atualizadoEmServer': cancelTime,
-  }))
+  }))])
+  assert.equal(cancelRace[1].status, 'fulfilled')
+  if (cancelRace[0].status === 'rejected') assert.equal(cancelRace[0].reason.code, 'attendance_closed_for_negotiation')
+  const cancelledPrice = (await adminDatabase.ref('pedidos/order-cancel').get()).val()
+  assert.equal(cancelledPrice.status, 'cancelado')
+  assert.equal(attendanceEarning(cancelledPrice, 'pedido'), null)
+  await assert.rejects(changePrice(WORKER, offer('price_proposal_closed_B', 11000, { attendanceId: 'order-cancel', expectedRevision: cancelledPrice.atendimento.negociacao.revisao })), {
+    code: 'attendance_closed_for_negotiation',
+  })
   await assertFails(set(ref(clientDb, 'chats/order-cancel/message-after-cancel'), message(CLIENT, 'Cliente A')))
 
   const forgedNotification = {
@@ -1248,7 +1357,7 @@ try {
 
   const finalSnapshot = await assertSucceeds(get(ref(clientDb, 'pedidos/order-flow/status')))
   assert.equal(finalSnapshot.val(), 'finalizado')
-  console.log('Firebase Emulator: matriz A/B/C, estados, chat, notificações, push privado, recompensas e backend professionalServices OK; concorrência limitada a 12')
+  console.log('Firebase Emulator: estados, chat, segurança, recompensas, Portfólio e negociação OK; concorrência, cancelamento e confirmação verificados')
 } finally {
   await deleteAdminApp(adminApp)
   await testEnv.cleanup()

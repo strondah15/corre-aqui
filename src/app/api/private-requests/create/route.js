@@ -6,6 +6,7 @@ import {
   safeText,
 } from '@/lib/commercialServer'
 import { ensureClientDirectRequestAccess } from '@/lib/subscriptionServer'
+import { NEGOTIATION_VERSION } from '@/lib/attendancePricing'
 import {
   buildProfessionalServiceContractSnapshot,
   resolveAuthoritativeProfessionalService,
@@ -137,6 +138,7 @@ export async function POST(request) {
       id: requestId,
       tipo,
       status: 'pendente',
+      atendimento: { negociacao: { versao: NEGOTIATION_VERSION, revisao: 0 } },
       privado: true,
       publico: false,
       clienteId: uid,

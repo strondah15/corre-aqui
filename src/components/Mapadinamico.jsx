@@ -64,6 +64,11 @@ import { getIndexedPublicPedidoIds, getIndexedPublicPedidoRevisionKey, isPedidoP
 import { subscribeSessionEnding } from '@/lib/sessionLogout'
 import { createChatHref, getChatOriginFromContext, prefetchChatRoute } from '@/lib/chatNavigation'
 import { ensureClientDirectRequestAccess } from '@/lib/subscriptionClient'
+import { attendancePricePresentation } from '@/lib/attendancePricing'
+import { summarizeAttendanceEarnings } from '@/lib/attendanceEarnings'
+import { formatServicePriceCents } from '@/lib/servicePricing'
+import { useActiveAttendancePricing, useAttendanceEarnings } from '@/hooks/useAttendancePricing'
+import AttendanceEarningsPanel from '@/components/AttendanceEarningsPanel'
 
 import StatusFluxoServico from '@/components/StatusFluxoServico'
 import LogoCorreAqui from '@/components/LogoCorreAqui'
@@ -676,16 +681,6 @@ const formatMoneyBR = (value) => {
     currency: 'BRL',
     minimumFractionDigits: 2,
   })
-}
-
-const getValorPedido = (value) => {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : 0
-  const normalized = String(value || '')
-    .replace(/[^\d,.-]/g, '')
-    .replace(/\./g, '')
-    .replace(',', '.')
-  const n = Number(normalized)
-  return Number.isFinite(n) ? n : 0
 }
 
 const getLatLngFrom = (obj) => {
@@ -1405,7 +1400,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
   const [avatarEmoji, setAvatarEmoji] = useState('')
 
   const [corres, setCorres] = useState([])
-  const [pedidosParticipantes, setPedidosParticipantes] = useState([])
+  const [pedidosParticipantesRaw, setPedidosParticipantes] = useState([])
   const [cardAbertoId, setCardAbertoId] = useState(null)
 
   const [filtro, setFiltro] = useState('abertos')
@@ -1451,7 +1446,20 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
   const [usuarioSelecionado, setUsuarioSelecionado] = useState(null)
   const [agendaClienteUser, setAgendaClienteUser] = useState(null)
   const [agendaClienteService, setAgendaClienteService] = useState(null)
-  const [privateRequests, setPrivateRequests] = useState([])
+  const [privateRequestsRaw, setPrivateRequests] = useState([])
+  const { orders: pedidosParticipantes, requests: privateRequests } = useActiveAttendancePricing(
+    meuId, pedidosParticipantesRaw, privateRequestsRaw,
+  )
+  const earningsRevision = useMemo(() => [...pedidosParticipantes, ...privateRequests]
+    .filter((record) => (record.profissionalId || record.aceite?.id) === meuId)
+    .map((record) => JSON.stringify([record.id, record.status, record.atendimento?.negociacao?.revisao ?? 0]))
+    .sort()
+    .join(','), [meuId, pedidosParticipantes, privateRequests])
+  const earnings = useAttendanceEarnings(meuId, {
+    enabled: Boolean(meuId && modoApp === 'corre' && ['corre', 'ganhos'].includes(tab)),
+    revision: earningsRevision,
+  })
+  const earnedToday = useMemo(() => summarizeAttendanceEarnings(earnings.rows, { period: 'dia' }).realizado, [earnings.rows])
   const [privateRequestsStatus, setPrivateRequestsStatus] = useState({ contextKey: '', loading: false, error: '' })
   const [boostPedidoModal, setBoostPedidoModal] = useState(null)
   const [boostCheckoutLoading, setBoostCheckoutLoading] = useState(false)
@@ -1519,7 +1527,6 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
   const [agendaConfirmados, setAgendaConfirmados] = useState(0)
   const [agendaRecusados, setAgendaRecusados] = useState(0)
   const [correDisponivel, setCorreDisponivel] = useState(() => getUserOnlinePreference())
-  const [ganhosModo, setGanhosModo] = useState('corre')
   const [bottomBarsHidden, setBottomBarsHidden] = useState(false)
   const [mostrarBuscaCorreFlutuante, setMostrarBuscaCorreFlutuante] = useState(false)
   const lastScrollYRef = useRef(0)
@@ -2112,8 +2119,10 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     }
 
     let cancelled = false
+    let requestSequence = 0
     setPrivateRequestsStatus({ contextKey: privateRequestsContextKey, loading: true, error: '' })
     const off = onValue(ref(database, `privateRequestInbox/${meuId}`), (snap) => {
+      const sequence = ++requestSequence
       const raw = snap.val() || {}
       const lista = Object.entries(raw)
         .map(([id, value]) => ({ id, ...(value || {}) }))
@@ -2121,12 +2130,12 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
 
       void reconcilePrivateRequestInbox({ database, uid: meuId, entries: lista })
         .then(({ valid }) => {
-          if (cancelled) return
+          if (cancelled || sequence !== requestSequence || auth.currentUser?.uid !== meuId) return
           setPrivateRequests(valid)
           setPrivateRequestsStatus({ contextKey: privateRequestsContextKey, loading: false, error: '' })
         })
         .catch((error) => {
-          if (cancelled) return
+          if (cancelled || sequence !== requestSequence || auth.currentUser?.uid !== meuId) return
           console.warn('[PRIVATE_REQUESTS] erro reconciliando inbox', error)
           setPrivateRequests([])
           setPrivateRequestsStatus({
@@ -2136,7 +2145,8 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
           })
         })
     }, (error) => {
-      if (cancelled) return
+      if (cancelled || auth.currentUser?.uid !== meuId) return
+      requestSequence += 1
       console.warn('[PRIVATE_REQUESTS] erro lendo inbox', error)
       setPrivateRequests([])
       setPrivateRequestsStatus({
@@ -2529,10 +2539,8 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     const notas = concluidos
       .map((pedido) => Number(pedido?.avaliacao?.nota || pedido?.avaliacaoNota || 0))
       .filter((nota) => Number.isFinite(nota) && nota > 0)
-    const ganhosTotal = concluidos.reduce((sum, pedido) => sum + getValorPedido(pedido?.valor), 0)
     const taxaConclusao = meus.length ? Math.round((concluidos.length / meus.length) * 100) : 0
     const notaMedia = notas.length ? notas.reduce((sum, nota) => sum + nota, 0) / notas.length : 0
-    const ticketMedio = concluidos.length ? ganhosTotal / concluidos.length : 0
 
     const temposResposta = meus
       .map((pedido) => {
@@ -2554,42 +2562,16 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     }, {})
     const clientesRecorrentes = Object.values(conclusoesPorCliente).filter((total) => total >= 2).length
 
-    const hoje = new Date()
-    const semana = Array.from({ length: 7 }, (_, idx) => {
-      const date = new Date(hoje)
-      date.setDate(hoje.getDate() - (6 - idx))
-      const key = date.toISOString().slice(0, 10)
-      return {
-        key,
-        label: date.toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', ''),
-        value: 0,
-      }
-    })
-    const byKey = Object.fromEntries(semana.map((day) => [day.key, day]))
-
-    concluidos.forEach((pedido) => {
-      const ms = getMs(pedido?.concluidoEm || pedido?.atualizadoEm || pedido?.aceitoEm || pedido?.criadoEm)
-      if (!ms) return
-      const key = new Date(ms).toISOString().slice(0, 10)
-      if (byKey[key]) byKey[key].value += getValorPedido(pedido?.valor)
-    })
-
-    const ganhosSemana = semana.reduce((sum, item) => sum + Number(item.value || 0), 0)
-
     return {
       total: meus.length,
       ativos: ativos.length,
       concluidos: concluidos.length,
-      ganhosTotal,
-      ganhosSemana,
       taxaConclusao,
       notaMedia,
       avaliacoes: notas.length,
-      ticketMedio,
       tempoMedioRespostaMs,
       amostrasResposta: temposResposta.length,
       clientesRecorrentes,
-      semana,
     }
   }, [pedidosParticipantes, meuId])
 
@@ -3202,79 +3184,6 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     }
   }, [corres, pedidosParticipantes, meuId])
 
-  const ganhosStatsPorModo = useMemo(() => {
-    const meus = (Array.isArray(pedidosParticipantes) ? pedidosParticipantes : [])
-      .filter((p) => p?.aceite?.id === meuId)
-
-    const buildStats = (modo) => {
-      const modoProf = modo === 'prof'
-      const pedidosModo = meus.filter((p) => {
-        const isProf = String(p?.modoPedido || 'geral').toLowerCase() === 'profissional'
-        return modoProf ? isProf : !isProf
-      })
-      const concluidos = pedidosModo.filter((p) => normalizeAtendimentoStatus(p?.status) === ATENDIMENTO_STATUS.FINALIZADO)
-      const ativos = pedidosModo.filter((p) => isPedidoAtivoStatus(p?.status))
-      const notas = concluidos
-        .map((p) => Number(p?.avaliacao?.nota || p?.avaliacaoNota || 0))
-        .filter((n) => Number.isFinite(n) && n > 0)
-      const ganhosTotal = concluidos.reduce((sum, p) => sum + getValorPedido(p?.valor), 0)
-      const taxaConclusao = pedidosModo.length ? Math.round((concluidos.length / pedidosModo.length) * 100) : 0
-      const notaMedia = notas.length ? notas.reduce((sum, n) => sum + n, 0) / notas.length : 0
-      const ticketMedio = concluidos.length ? ganhosTotal / concluidos.length : 0
-
-      const hoje = new Date()
-      const semana = Array.from({ length: 7 }, (_, idx) => {
-        const d = new Date(hoje)
-        d.setDate(hoje.getDate() - (6 - idx))
-        const key = d.toISOString().slice(0, 10)
-        return {
-          key,
-          label: d.toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', ''),
-          value: 0,
-        }
-      })
-      const byKey = Object.fromEntries(semana.map((d) => [d.key, d]))
-
-      concluidos.forEach((p) => {
-        const ms = getMs(p?.concluidoEm || p?.atualizadoEm || p?.aceitoEm || p?.criadoEm)
-        if (!ms) return
-        const key = new Date(ms).toISOString().slice(0, 10)
-        if (byKey[key]) byKey[key].value += getValorPedido(p?.valor)
-      })
-
-      return {
-        label: modoProf ? 'Profissional' : 'Corre',
-        shortLabel: modoProf ? 'Prof' : 'Corre',
-        total: pedidosModo.length,
-        ativos: ativos.length,
-        concluidos: concluidos.length,
-        ganhosTotal,
-        ganhosSemana: semana.reduce((sum, item) => sum + Number(item.value || 0), 0),
-        taxaConclusao,
-        notaMedia,
-        ticketMedio,
-        semana,
-        recentes: concluidos
-          .sort((a, b) => getMs(b?.concluidoEm || b?.atualizadoEm || b?.criadoEm) - getMs(a?.concluidoEm || a?.atualizadoEm || a?.criadoEm))
-          .slice(0, 6),
-      }
-    }
-
-    return {
-      corre: buildStats('corre'),
-      prof: buildStats('prof'),
-    }
-  }, [pedidosParticipantes, meuId])
-
-  const ganhosSelecionados = ganhosStatsPorModo[ganhosModo] || ganhosStatsPorModo.corre
-
-  const ganhosMaxDia = useMemo(() => {
-    return Math.max(...(ganhosSelecionados?.semana || []).map((dia) => Number(dia.value || 0)), 1)
-  }, [ganhosSelecionados])
-
-  const ganhosRecentes = useMemo(() => {
-    return ganhosSelecionados?.recentes || []
-  }, [ganhosSelecionados])
 
   const aceitarCorreRef = useRef(null)
 
@@ -4495,7 +4404,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
                       </div>
                       <div className="mt-3 grid grid-cols-3 gap-2">
                         {[
-                          ['Faturamento', formatMoneyBR(profissionalStats.ganhosSemana)],
+                          ['Realizado hoje', earnings.loading || earnings.error ? '—' : formatServicePriceCents(earnedToday)],
                           ['Serviços', profissionalStats.total || 0],
                           ['Avaliação', profissionalStats.notaMedia ? `${profissionalStats.notaMedia.toFixed(1)} ★` : '--'],
                         ].map(([label, value]) => (
@@ -4582,153 +4491,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
             )}
 
             {tab === 'ganhos' && (
-              <div className="-mx-2.5 -mt-5 bg-[#050b12] px-3 pt-4 pb-28 text-white md:mx-0 md:-mt-6 md:rounded-[36px] md:px-8 md:pt-6 md:pb-10">
-                <section className="mb-3 overflow-hidden rounded-[30px] border border-white/10 bg-[radial-gradient(circle_at_18%_0%,rgba(11,115,255,0.18),transparent_34%),linear-gradient(180deg,#07111f_0%,#050b12_100%)] shadow-[0_24px_80px_rgba(0,0,0,0.36)] md:mb-4 md:rounded-[38px]">
-                  <div className="flex items-center justify-between gap-3 px-4 pt-4 md:px-6 md:pt-5">
-                    <button
-                      type="button"
-                      onClick={() => setTab('corre')}
-                      className="grid h-10 w-10 place-items-center rounded-2xl border border-white/10 bg-white/8 text-lg font-black text-white transition hover:bg-white/12"
-                      title="Voltar"
-                    >
-                      ←
-                    </button>
-                    <div className="text-sm font-black md:text-base">Ganhos Corre/Prof</div>
-                    <button
-                      type="button"
-                      onClick={() => abrirPerfilDrawer('profissional', 'config')}
-                      className="grid h-10 w-10 place-items-center rounded-2xl border border-white/10 bg-white/8 text-lg font-black text-white transition hover:bg-white/12"
-                      title="Perfil profissional"
-                    >
-                      ⚙
-                    </button>
-                  </div>
-
-                  <div className="px-4 pt-4 md:px-6 md:pt-5">
-                    <div className="grid grid-cols-2 gap-1 rounded-2xl border border-white/10 bg-white/[0.055] p-1">
-                      {[
-                        ['corre', 'Corre', formatMoneyBR(ganhosStatsPorModo.corre.ganhosTotal)],
-                        ['prof', 'Prof', formatMoneyBR(ganhosStatsPorModo.prof.ganhosTotal)],
-                      ].map(([id, label, value]) => {
-                        const active = ganhosModo === id
-                        return (
-                          <button
-                            key={id}
-                            type="button"
-                            onClick={() => setGanhosModo(id)}
-                            className={[
-                              'rounded-xl px-3 py-2 text-left transition active:scale-[0.98]',
-                              active ? 'bg-[#ffd91a] text-blue-950 shadow-[0_10px_24px_rgba(250,204,21,0.24)]' : 'text-slate-300 hover:bg-white/[0.08]',
-                            ].join(' ')}
-                          >
-                            <span className="block text-xs font-black">{label}</span>
-                            <span className="mt-0.5 block truncate text-[11px] font-black opacity-80">{value}</span>
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-
-                  <div className="px-4 pt-5 text-center md:px-6">
-                    <div className="text-3xl font-black leading-none text-white md:text-5xl">
-                      {formatMoneyBR(ganhosSelecionados.ganhosSemana)}
-                    </div>
-                    <div className="mt-1 text-xs font-bold text-slate-400 md:text-sm">Ganhos da semana em {ganhosSelecionados.label}</div>
-                  </div>
-
-                  <div className="px-4 pt-5 md:px-6 md:pt-7">
-                    <div className="grid h-36 grid-cols-7 items-end gap-2 border-b border-white/10 pb-2 md:h-44 md:gap-4">
-                      {ganhosSelecionados.semana.map((dia) => {
-                        const value = Number(dia.value || 0)
-                        const height = Math.max(value > 0 ? 18 : 3, Math.round((value / ganhosMaxDia) * 112))
-                        return (
-                          <div key={dia.key} className="flex min-w-0 flex-col items-center gap-2">
-                            <div className="h-5 text-[10px] font-black text-slate-400">
-                              {value > 0 ? Math.round(value) : '-'}
-                            </div>
-                            <div className="flex h-24 items-end md:h-32">
-                              <div
-                                className={[
-                                  "w-5 rounded-t-xl shadow-[0_12px_28px_rgba(0,0,0,0.24)] md:w-7",
-                                  value > 0
-                                    ? "bg-[linear-gradient(180deg,#ffd91a_0%,#0b73ff_100%)]"
-                                    : "bg-white/12",
-                                ].join(" ")}
-                                style={{ height }}
-                              />
-                            </div>
-                            <div className="truncate text-[10px] font-black capitalize text-slate-400">{dia.label}</div>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  </div>
-
-                  <div className="p-4 md:p-6">
-                    <div className="rounded-[24px] border border-white/10 bg-white/[0.055] p-3 md:rounded-[28px] md:p-4">
-                      <div className="text-sm font-black text-white">Resumo de {ganhosSelecionados.label}</div>
-                      <div className="mt-3 grid gap-2">
-                        {[
-                          ['Serviços realizados', ganhosSelecionados.concluidos || 0],
-                          ['Avaliação média', ganhosSelecionados.notaMedia ? `${ganhosSelecionados.notaMedia.toFixed(1)} ★` : 'Sem nota'],
-                          ['Taxa de conclusão', `${ganhosSelecionados.taxaConclusao || 0}%`],
-                          ['Ticket médio', ganhosSelecionados.ticketMedio ? formatMoneyBR(ganhosSelecionados.ticketMedio) : 'R$ 0,00'],
-                        ].map(([label, value]) => (
-                          <div key={label} className="flex items-center justify-between gap-3 rounded-2xl bg-white/[0.045] px-3 py-2.5">
-                            <span className="text-xs font-bold text-slate-300">{label}</span>
-                            <span className="text-sm font-black text-white">{value}</span>
-                          </div>
-                        ))}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setFiltro('todos')}
-                        className="mt-3 h-11 w-full rounded-2xl border border-white/10 bg-white/8 text-sm font-black text-white shadow-[0_14px_34px_rgba(0,0,0,0.18)] transition hover:bg-white/12"
-                      >
-                        Ver extrato completo
-                      </button>
-                    </div>
-                  </div>
-                </section>
-                <section className="overflow-hidden rounded-[28px] border border-white/10 bg-white/[0.04] shadow-[0_18px_48px_rgba(0,0,0,0.20)] md:rounded-[34px]">
-                  <div className="flex items-center justify-between gap-3 border-b border-white/10 bg-white/[0.035] px-4 py-3 md:px-5 md:py-4">
-                    <div>
-                      <div className="text-[10px] font-black uppercase tracking-[0.18em] text-[#ffd91a]">Extrato</div>
-                      <div className="mt-0.5 text-lg font-black text-white md:text-xl">Ganhos recentes de {ganhosSelecionados.shortLabel}</div>
-                    </div>
-                    <span className="rounded-full bg-[#ffd91a] px-3 py-1 text-xs font-black text-blue-950">
-                      {formatMoneyBR(ganhosSelecionados.ganhosTotal)}
-                    </span>
-                  </div>
-
-                  <div className="grid gap-2 p-3 md:p-4">
-                    {ganhosRecentes.length === 0 ? (
-                      <div className="rounded-2xl border border-dashed border-white/10 bg-white/[0.035] px-4 py-5 text-center text-sm font-bold text-slate-400">
-                        Nenhum ganho de {ganhosSelecionados.label} concluído ainda.
-                      </div>
-                    ) : (
-                      ganhosRecentes.map((p) => (
-                        <button
-                          key={p.id}
-                          type="button"
-                          onClick={() => abrirPedidoFocado(p)}
-                          className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.045] px-3 py-3 text-left shadow-sm transition hover:bg-white/[0.075]"
-                        >
-                          <div className="min-w-0">
-                            <div className="line-clamp-1 text-sm font-black text-white">{p.titulo || 'Serviço concluído'}</div>
-                            <div className="mt-0.5 text-xs font-semibold text-slate-400">
-                              {formatDataHora(p.concluidoEm || p.atualizadoEm || p.criadoEm)}
-                            </div>
-                          </div>
-                          <div className="shrink-0 rounded-full bg-[#ffd91a] px-3 py-1 text-xs font-black text-blue-950">
-                            {formatMoneyBR(getValorPedido(p.valor))}
-                          </div>
-                        </button>
-                      ))
-                    )}
-                  </div>
-                </section>
-              </div>
+              <AttendanceEarningsPanel earnings={earnings} onBack={() => setTab('corre')} onOpenAttendance={abrirChatFocado} />
             )}
 
             {tab === 'seguranca' && (
@@ -4943,8 +4706,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
                     : isPedidoAtivoStatus(status)
                       ? 'Aceito'
                       : 'Aberto'
-                const valorNumerico = getValorPedido(p.valor)
-                const temValor = p.valor != null && Number.isFinite(valorNumerico) && valorNumerico > 0
+                const price = attendancePricePresentation(p)
                 const tituloPedido = p.titulo || '(sem titulo)'
                 const pedidoTheme = getPedidoCardTheme({
                   categoriaId: p?.categoriaId || p?.categoria,
@@ -5063,7 +4825,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
                         <div
                           className="max-w-[42px] break-words rounded-full px-0.5 py-0.5 text-left text-[9.5px] font-black leading-tight text-blue-950 min-[390px]:max-w-[58px] min-[390px]:text-[10px] md:max-w-[96px] md:px-1 md:text-xs"
                         >
-                          {temValor ? formatMoneyBR(valorNumerico) : 'Combinar'}
+                          <span title={price.label}>{price.value}</span>
                         </div>
                         <div
                           className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-sm shadow-[0_8px_14px_rgba(15,23,42,0.08)] ring-1 ring-white/80 min-[390px]:h-7 min-[390px]:w-7 min-[390px]:text-base md:h-9 md:w-9 md:text-xl"

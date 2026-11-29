@@ -4,6 +4,7 @@ import { useCallback, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import { useRouter } from 'next/navigation'
 import { ATENDIMENTO_STATUS, normalizeAtendimentoStatus } from '@/lib/atendimento'
+import { attendancePricePresentation } from '@/lib/attendancePricing'
 import { ListPanelSkeleton } from '@/components/LoadingSkeletons'
 
 const CLIENTE_LIST_STATE_KEY = 'correAqui:listState:v2:cliente'
@@ -18,22 +19,6 @@ function getMs(value) {
   }
   if (typeof value === 'object' && typeof value.seconds === 'number') return value.seconds * 1000
   return 0
-}
-
-function getValorPedido(value) {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : 0
-  const normalized = String(value || '')
-    .replace(/[^\d,.-]/g, '')
-    .replace(/\./g, '')
-    .replace(',', '.')
-  const number = Number(normalized)
-  return Number.isFinite(number) ? number : 0
-}
-
-function formatMoney(value) {
-  const number = getValorPedido(value)
-  if (!number) return 'Combinar'
-  return number.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
 }
 
 function formatTempo(value) {
@@ -450,6 +435,7 @@ export default function MeusPedidosCliente({
           <div className="space-y-3">
             {pedidosFiltrados.map((pedido, index) => {
               const meta = getStatusMeta(pedido)
+              const price = attendancePricePresentation(pedido)
               const criadoEm = pedido?.criadoEm || pedido?.createdAt || pedido?.atualizadoEm
               const statusKey = getStatusKey(pedido)
               const localOk = pedido?.local?.lat != null && pedido?.local?.lng != null
@@ -496,8 +482,9 @@ export default function MeusPedidosCliente({
                       <p className="mt-3 line-clamp-1 text-[12px] font-black text-slate-800">{meta.next}</p>
                     </div>
 
-                    <div className="shrink-0 text-right">
-                      <div className={`text-lg font-black leading-none md:text-xl ${meta.value}`}>{formatMoney(pedido?.valor)}</div>
+                    <div className="max-w-[42%] shrink-0 text-right">
+                      <div className="text-[10px] font-semibold text-slate-500">{price.label}</div>
+                      <div className={`break-words text-base font-black leading-tight md:text-xl ${meta.value}`}>{price.value}</div>
                       {pedido?.aceite?.nome ? (
                         <div className="mt-3 max-w-[110px] truncate text-[11px] font-bold text-slate-500">{pedido.aceite.nome}</div>
                       ) : null}

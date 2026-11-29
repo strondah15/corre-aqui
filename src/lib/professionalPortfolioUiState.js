@@ -2,6 +2,7 @@ import {
   getProfessionalServicePhotoUrls,
   isSafeProfessionalServicePhotoUrl,
 } from './professionalServiceModel.js'
+import { isServicePriceMode, parseServicePriceCents } from './servicePricing.js'
 
 export const PROFESSIONAL_SERVICE_PHOTO_STATUS = Object.freeze({
   PREVIEW: 'preview',
@@ -11,6 +12,8 @@ export const PROFESSIONAL_SERVICE_PHOTO_STATUS = Object.freeze({
 })
 
 export function createProfessionalServiceDraft(service = {}, defaults = {}) {
+  const legacyPrice = Boolean(service?.id && !service.modalidadePreco)
+  const cents = service?.precoCentavos || (legacyPrice ? parseServicePriceCents(service.faixaPreco) : 0)
   return {
     id: String(service?.id || ''),
     revision: Number.isSafeInteger(Number(service?.revision)) ? Number(service.revision) : 0,
@@ -18,6 +21,9 @@ export function createProfessionalServiceDraft(service = {}, defaults = {}) {
     categoriaId: String(service?.categoriaId || ''),
     categoriaNome: String(service?.categoriaNome || ''),
     faixaPreco: String(service?.faixaPreco || ''),
+    modalidadePreco: service?.modalidadePreco || (service?.id ? '' : 'fixo'),
+    valorPreco: cents ? (cents / 100).toFixed(2).replace('.', ',') : '',
+    legacyPrice,
     descricao: String(service?.descricao || ''),
     tempoMedio: String(service?.tempoMedio || ''),
     regiao: String(service?.regiao || defaults.regiao || ''),
@@ -46,7 +52,12 @@ export function getProfessionalServiceFormIssue({ draft, photos = [], submitting
   if (!String(draft?.categoriaId || '').trim() || !String(draft?.categoriaNome || '').trim()) {
     return 'professional_service_category_required'
   }
-  if (!String(draft?.faixaPreco || '').trim()) return 'professional_service_price_required'
+  const mode = draft?.modalidadePreco
+  if (mode && !isServicePriceMode(mode)) return 'professional_service_price_required'
+  if (mode && mode !== 'sob_orcamento' && !parseServicePriceCents(draft.valorPreco)) {
+    return 'professional_service_price_invalid'
+  }
+  if (!mode && !String(draft?.faixaPreco || '').trim()) return 'professional_service_price_required'
   if (photos.length > 5) return 'professional_service_photos_limit_exceeded'
 
   for (const photo of photos) {
@@ -73,6 +84,7 @@ export function getProfessionalServiceFormIssueMessage(code) {
     professional_service_name_required: 'Informe o nome do serviço.',
     professional_service_category_required: 'Escolha uma categoria.',
     professional_service_price_required: 'Informe o preço ou a faixa de preço.',
+    professional_service_price_invalid: 'Informe um valor válido em reais, com até duas casas decimais.',
     professional_service_photos_limit_exceeded: 'Você pode adicionar no máximo cinco fotos.',
     professional_service_photo_failed: 'Remova a foto com falha ou tente enviá-la novamente.',
     professional_service_photo_uploading: 'Aguarde o envio das fotos terminar.',
@@ -93,7 +105,10 @@ export function buildProfessionalServicePayload(draft = {}, photos = []) {
     descricao: String(draft.descricao || '').trim(),
     categoriaId: String(draft.categoriaId || '').trim(),
     categoriaNome: String(draft.categoriaNome || '').trim(),
-    faixaPreco: String(draft.faixaPreco || '').trim(),
+    ...(draft.modalidadePreco ? {
+      modalidadePreco: draft.modalidadePreco,
+      ...(draft.modalidadePreco !== 'sob_orcamento' ? { precoCentavos: parseServicePriceCents(draft.valorPreco) } : {}),
+    } : { faixaPreco: String(draft.faixaPreco || '').trim() }),
     tempoMedio: String(draft.tempoMedio || '').trim(),
     regiao: String(draft.regiao || '').trim(),
     atendeDomicilio: draft.atendeDomicilio !== false,

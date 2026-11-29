@@ -5,6 +5,9 @@ import { auth, database } from '@/lib/firebase'
 import { respondPrivateRequest } from '@/lib/privateRequests'
 import { respondLegacyAgendamento, subscribeParticipantAgendamentos } from '@/lib/agendamentos'
 import { ListPanelSkeleton } from '@/components/LoadingSkeletons'
+import { attendancePricePresentation } from '@/lib/attendancePricing'
+import { attendanceEarning } from '@/lib/attendanceEarnings'
+import { formatServicePriceCents } from '@/lib/servicePricing'
 
 function getMs(value) {
   if (!value) return 0
@@ -49,17 +52,6 @@ function formatEndereco(item) {
     item?.clienteCidade ||
     'Endereço a combinar'
   )
-}
-
-function formatMoney(value, fallback = '') {
-  const n = Number(String(value || '').replace(/[^\d,.-]/g, '').replace(/\./g, '').replace(',', '.'))
-  if (!Number.isFinite(n) || n <= 0) return fallback
-  return n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
-}
-
-function moneyNumber(value) {
-  const n = Number(String(value || '').replace(/[^\d,.-]/g, '').replace(/\./g, '').replace(',', '.'))
-  return Number.isFinite(n) && n > 0 ? n : 0
 }
 
 function initials(name) {
@@ -365,7 +357,7 @@ function AgendaItem({ item, uid, pendingAction, onResponder, onAbrirChat, onPrel
   const anySaving = Boolean(pendingAction?.id)
   const isAccepting = isSaving && pendingAction?.status === 'aceito'
   const isRejecting = isSaving && pendingAction?.status === 'recusado'
-  const valor = formatMoney(item.valor, 'A combinar')
+  const price = attendancePricePresentation(item)
   const titulo = item.titulo || item.servico || item.categoriaNome || 'Serviço agendado'
   const nomePessoa = souProf
     ? item.clienteNome || item.criador?.nome || 'Cliente'
@@ -412,6 +404,10 @@ function AgendaItem({ item, uid, pendingAction, onResponder, onAbrirChat, onPrel
           </button>
         </div>
 
+        {item.atendimento?.negociacao?.acordoId && !expanded ? (
+          <p className="mt-1 text-xs font-semibold text-emerald-200">{price.label} · {price.value}</p>
+        ) : null}
+
         {descricao && !expanded ? (
           <p className="line-clamp-1 text-xs font-semibold leading-relaxed text-slate-400 min-[390px]:line-clamp-2">{descricao}</p>
         ) : null}
@@ -425,8 +421,8 @@ function AgendaItem({ item, uid, pendingAction, onResponder, onAbrirChat, onPrel
                 <dd className="mt-0.5 truncate font-bold text-white">{duracao || 'A combinar'}</dd>
               </div>
               <div className="min-w-0">
-                <dt className="text-[9px] font-black uppercase tracking-[0.08em] text-slate-500">Valor</dt>
-                <dd className="mt-0.5 truncate font-bold text-white">{valor}</dd>
+                <dt className="text-[9px] font-black uppercase tracking-[0.08em] text-slate-400">{price.label}</dt>
+                <dd className="mt-0.5 break-words font-bold text-white">{price.value}</dd>
               </div>
               <div className="col-span-2 min-w-0">
                 <dt className="text-[9px] font-black uppercase tracking-[0.08em] text-slate-500">Serviço</dt>
@@ -606,9 +602,11 @@ export default function AgendaProfissional({
     const confirmados = agendaItems.filter((item) => statusAgendados.has(String(item.status || '').toLowerCase()))
     const hojeLista = agendaItems.filter((item) => dateKey(getAgendaMs(item)) === hoje)
     const historico = agendaItems.filter((item) => statusHistorico.has(String(item.status || '').toLowerCase()))
-    const valorPrevisto = agendaItems
-      .filter((item) => !['recusado', 'cancelado'].includes(String(item.status || 'pendente').toLowerCase()))
-      .reduce((acc, item) => acc + moneyNumber(item.valor || item.preco || item.faixaPreco), 0)
+    const valorPrevisto = agendaItems.reduce((acc, item) => {
+      if (item.profissionalId !== uid) return acc
+      const earning = attendanceEarning(item, item.privateRequestId ? 'privateRequest' : 'agendamento')
+      return acc + (earning?.state === 'previsto' ? earning.amountCents : 0)
+    }, 0)
 
     return {
       hoje: hojeLista.length,
@@ -617,7 +615,7 @@ export default function AgendaProfissional({
       historico: historico.length,
       valorPrevisto,
     }
-  }, [agendaItems])
+  }, [agendaItems, uid])
 
   const listaFiltrada = useMemo(() => {
     return agendaItems.filter((item) => agendaFilterForStatus(item?.status) === filtro)
@@ -780,7 +778,7 @@ export default function AgendaProfissional({
           <SummaryCard icon="calendar" label="Hoje" value={resumo.hoje} suffix={resumo.hoje === 1 ? 'serviço' : 'serviços'} />
           <SummaryCard icon="clock" label="Pendentes" value={resumo.pendentes} suffix={resumo.pendentes === 1 ? 'serviço' : 'serviços'} tone="blue" />
           <SummaryCard icon="check" label="Confirmados" value={resumo.confirmados} suffix={resumo.confirmados === 1 ? 'serviço' : 'serviços'} tone="emerald" />
-          <SummaryCard icon="money" label="Valor previsto" value={formatMoney(resumo.valorPrevisto, 'R$ 0,00')} />
+          <SummaryCard icon="money" label="Valor previsto" value={formatServicePriceCents(resumo.valorPrevisto)} />
         </div>
 
         <div className="mt-2 grid h-12 shrink-0 grid-cols-3 gap-1 rounded-xl border border-slate-200 bg-slate-50 md:mt-5 md:rounded-2xl">

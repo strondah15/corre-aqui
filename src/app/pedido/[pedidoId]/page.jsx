@@ -17,6 +17,7 @@ import { normalizePublicRequest } from '@/lib/publicRequests'
 import { createClaimUiCheck } from '@/lib/publicRequestClaimUi'
 import { registrarMensagemSistemaConfiavel } from '@/lib/trustedSystemChat'
 import { getAuthorizedPhoneHref } from '@/lib/serviceExperience'
+import { attendancePricePresentation } from '@/lib/attendancePricing'
 import { createChatHref, getChatReturnHref, normalizeChatOrigin, prefetchChatRoute } from '@/lib/chatNavigation'
 
 const MapinhaModal = dynamic(() => import('@/components/MapinhaModal'), { ssr: false })
@@ -32,22 +33,6 @@ function getMs(value) {
   }
   if (typeof value === 'object' && typeof value.seconds === 'number') return value.seconds * 1000
   return 0
-}
-
-function getValorPedido(value) {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : 0
-  const normalized = String(value || '')
-    .replace(/[^\d,.-]/g, '')
-    .replace(/\./g, '')
-    .replace(',', '.')
-  const n = Number(normalized)
-  return Number.isFinite(n) ? n : 0
-}
-
-function formatMoney(value) {
-  const n = getValorPedido(value)
-  if (!n) return 'Combinar'
-  return n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
 }
 
 function formatData(value) {
@@ -383,6 +368,7 @@ function PedidoDetalhe() {
   }, [canReadPrivatePedido, pedidoId])
 
   const pedido = privatePedido || publicPedido
+  const price = attendancePricePresentation(pedido)
 
   useEffect(() => {
     if (!user?.uid) {
@@ -659,7 +645,7 @@ function PedidoDetalhe() {
               <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-white/18 md:h-7 md:w-7">
                 <IconDollar className="h-3.5 w-3.5 md:h-4 md:w-4" />
               </span>
-              <span className="truncate">{formatMoney(pedido.valor)}</span>
+              <span className="truncate" title={price.label}>{price.value}</span>
             </span>
           </div>
         </header>
@@ -691,7 +677,7 @@ function PedidoDetalhe() {
               </div>
 
               <div className="mt-3 grid min-w-0 grid-cols-2 gap-1.5 md:mt-8 md:gap-4 2xl:grid-cols-4">
-                <MetricCard icon={<IconDollar className="h-5 w-5 md:h-7 md:w-7" />} label="Valor" value={formatMoney(pedido.valor)} />
+                <MetricCard icon={<IconDollar className="h-5 w-5 md:h-7 md:w-7" />} label={price.label} value={price.value} />
                 <MetricCard icon={<IconClock className="h-5 w-5 md:h-7 md:w-7" />} label="Postado" value={formatTempo(criadoEm)} />
                 <MetricCard icon={<IconCalendar className="h-5 w-5 md:h-7 md:w-7" />} label="Data" value={formatData(criadoEm)} />
                 <MetricCard icon={<IconPin className="h-5 w-5 md:h-7 md:w-7" />} label="Local" value={localOk ? 'Mapa disponível' : 'A combinar'} />

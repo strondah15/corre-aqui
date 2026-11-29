@@ -42,8 +42,12 @@ assert.equal(service.$other['.validate'], false)
 const ruleFields = Object.keys(service)
   .filter((key) => !key.startsWith('.') && !key.startsWith('$'))
   .sort()
-const modelFields = Object.keys(PROFESSIONAL_SERVICE_SCHEMA.fields).sort()
-assert.deepEqual(ruleFields, modelFields, 'Rules e modelo v2 devem aceitar exatamente os mesmos campos')
+const serverPricedFields = PROFESSIONAL_SERVICE_SCHEMA.optionalFields
+assert.deepEqual(serverPricedFields, ['modalidadePreco', 'precoCentavos'])
+const modelFields = Object.keys(PROFESSIONAL_SERVICE_SCHEMA.fields)
+  .filter((field) => !serverPricedFields.includes(field))
+  .sort()
+assert.deepEqual(ruleFields, modelFields, 'As Rules preservam o contrato existente, com os novos campos de preços exclusivos da API')
 
 for (const requiredField of modelFields.filter((field) => field !== 'fotos')) {
   assert.match(service['.validate'], new RegExp(`'${requiredField}'`), `${requiredField} deve ser obrigatório no RTDB`)

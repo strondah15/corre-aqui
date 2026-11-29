@@ -31,6 +31,9 @@ import { normalizePublicRequest } from "@/lib/publicRequests";
 import { logoutFirebaseSession } from "@/lib/sessionLogout";
 import { ListPanelSkeleton } from "@/components/LoadingSkeletons";
 import ProfessionalPortfolioSection from "@/components/ProfessionalPortfolioSection";
+import { useAttendanceEarnings } from "@/hooks/useAttendancePricing";
+import { summarizeAttendanceEarnings } from "@/lib/attendanceEarnings";
+import { formatServicePriceCents } from "@/lib/servicePricing";
 
 const PlanosCorreAqui = dynamic(() => import("@/components/PlanosCorreAqui"), {
   ssr: false,
@@ -40,6 +43,31 @@ const SubscriptionStatusCard = dynamic(() => import("@/components/SubscriptionSt
 });
 
 const COMMERCIAL_HIGHLIGHTS_UI_ENABLED = false;
+
+function ProfileEarningsSummary({ uid, finishedServices }) {
+  const earnings = useAttendanceEarnings(uid, { enabled: true });
+  const realizedLabel = (mode) => earnings.error
+    ? "Indisponível"
+    : earnings.loading
+      ? "…"
+      : formatServicePriceCents(summarizeAttendanceEarnings(earnings.rows, { mode }).realizado);
+
+  return (
+    <div className="mt-5 grid w-full grid-cols-2 gap-2 md:grid-cols-4">
+      {[
+        ["Ganhos realizados", realizedLabel("todos")],
+        ["Como Corre", realizedLabel("corre")],
+        ["Como Pro", realizedLabel("prof")],
+        ["Serviços", finishedServices],
+      ].map(([label, value]) => (
+        <div key={label} className="rounded-2xl border border-white/10 bg-white/[0.06] px-2 py-2">
+          <div className="truncate text-base font-black md:text-lg">{value}</div>
+          <div className="mt-0.5 text-[10px] font-bold uppercase tracking-[0.08em] text-slate-400">{label}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 const defaultPrivacy = {
   profileVisible: true,
@@ -841,37 +869,6 @@ function pickFoto(...vals) {
   return vals.map((v) => String(v || "").trim()).find(isFotoValor) || "";
 }
 
-function formatMoneyBR(value) {
-  const n = Number(value || 0);
-  return n.toLocaleString("pt-BR", {
-    style: "currency",
-    currency: "BRL",
-    minimumFractionDigits: 2,
-  });
-}
-
-function getValorPedido(pedido = {}) {
-  const raw =
-    pedido.valor ??
-    pedido.valorCombinado ??
-    pedido.valor_combinado ??
-    pedido.preco ??
-    pedido["preço"] ??
-    pedido.orcamento ??
-    pedido["orçamento"] ??
-    pedido.budget ??
-    0;
-
-  if (typeof raw === "number") return Number.isFinite(raw) ? raw : 0;
-
-  const normalized = String(raw || "")
-    .replace(/[^\d,.-]/g, "")
-    .replace(/\./g, "")
-    .replace(",", ".");
-  const n = Number(normalized);
-  return Number.isFinite(n) ? n : 0;
-}
-
 function getMs(value) {
   if (!value) return 0;
   if (typeof value === "number") return Number.isFinite(value) ? value : 0;
@@ -1091,15 +1088,6 @@ export default function PerfilDrawer({ open, onClose, uid, initialTab = "config"
     problemas: 0,
     notaMedia: null,
     avaliacoes: 0,
-    ganhosCorreTotal: 0,
-    ganhosProfTotal: 0,
-    ganhosTotal: 0,
-    ganhosCorreSemana: 0,
-    ganhosProfSemana: 0,
-    ganhosSemana: 0,
-    ticketMedioCorre: 0,
-    ticketMedioProf: 0,
-    ganhosRecentes: [],
     tempoMedioRespostaMs: null,
     amostrasResposta: 0,
     clientesRecorrentes: 0,
@@ -1371,24 +1359,14 @@ export default function PerfilDrawer({ open, onClose, uid, initialTab = "config"
       let problemas = 0;
       let notaSoma = 0;
       let avaliacoes = 0;
-      let ganhosCorreTotal = 0;
-      let ganhosProfTotal = 0;
-      let ganhosCorreSemana = 0;
-      let ganhosProfSemana = 0;
-      const ganhosRecentes = [];
       const temposResposta = [];
       const conclusoesPorCliente = {};
-      const inicioSemana = Date.now() - 7 * 24 * 60 * 60 * 1000;
 
       pedidos.forEach((p) => {
         const souCliente = p?.criador?.id === uid;
         const souCorre = p?.aceite?.id === uid;
         const concluido = normalizeAtendimentoStatus(p?.status) === ATENDIMENTO_STATUS.FINALIZADO;
         const modoProfissional = String(p?.modoPedido || "").toLowerCase() === "profissional";
-        const valorPedido = getValorPedido(p);
-        const dataConclusao = p?.concluidoEm || p?.atualizadoEm || p?.aceitoEm || p?.criadoEm;
-        const msConclusao = getMs(dataConclusao);
-
         if (souCorre) {
           const criadoEm = getMs(p?.criadoEm || p?.createdAt);
           const aceitoEm = getMs(p?.aceite?.aceitoEm || p?.aceitoEm || p?.atendimento?.aceitoEm);
@@ -1399,16 +1377,8 @@ export default function PerfilDrawer({ open, onClose, uid, initialTab = "config"
         }
 
         if (concluido && (souCliente || souCorre)) total += 1;
-        if (concluido && souCorre && modoProfissional) {
-          comoProfissional += 1;
-          ganhosProfTotal += valorPedido;
-          if (msConclusao >= inicioSemana) ganhosProfSemana += valorPedido;
-        }
-        if (concluido && souCorre && !modoProfissional) {
-          comoCorre += 1;
-          ganhosCorreTotal += valorPedido;
-          if (msConclusao >= inicioSemana) ganhosCorreSemana += valorPedido;
-        }
+        if (concluido && souCorre && modoProfissional) comoProfissional += 1;
+        if (concluido && souCorre && !modoProfissional) comoCorre += 1;
         if (concluido && souCliente) comoCliente += 1;
         if ((souCliente || souCorre) && p?.problemaServico) problemas += 1;
 
@@ -1421,18 +1391,9 @@ export default function PerfilDrawer({ open, onClose, uid, initialTab = "config"
         if (concluido && souCorre) {
           const clienteId = String(p?.criador?.id || p?.criadorUid || p?.clienteId || "").trim();
           if (clienteId) conclusoesPorCliente[clienteId] = (conclusoesPorCliente[clienteId] || 0) + 1;
-          ganhosRecentes.push({
-            id: p.id,
-            titulo: p.titulo || p.tipo || "Servico concluido",
-            valor: valorPedido,
-            tipo: modoProfissional ? "Profissional" : "Corre",
-            data: dataConclusao,
-            ms: msConclusao,
-          });
         }
       });
 
-      const ganhosTotal = ganhosCorreTotal + ganhosProfTotal;
       const tempoMedioRespostaMs = temposResposta.length >= 3
         ? temposResposta.reduce((sum, value) => sum + value, 0) / temposResposta.length
         : null;
@@ -1446,15 +1407,6 @@ export default function PerfilDrawer({ open, onClose, uid, initialTab = "config"
         problemas,
         notaMedia: avaliacoes ? notaSoma / avaliacoes : null,
         avaliacoes,
-        ganhosCorreTotal,
-        ganhosProfTotal,
-        ganhosTotal,
-        ganhosCorreSemana,
-        ganhosProfSemana,
-        ganhosSemana: ganhosCorreSemana + ganhosProfSemana,
-        ticketMedioCorre: comoCorre ? ganhosCorreTotal / comoCorre : 0,
-        ticketMedioProf: comoProfissional ? ganhosProfTotal / comoProfissional : 0,
-        ganhosRecentes: ganhosRecentes.sort((a, b) => (b.ms || 0) - (a.ms || 0)).slice(0, 12),
         tempoMedioRespostaMs,
         amostrasResposta: temposResposta.length,
         clientesRecorrentes,
@@ -3716,19 +3668,12 @@ export default function PerfilDrawer({ open, onClose, uid, initialTab = "config"
                     {profile.statusProfissional === "em_servico" ? "Em serviço" : profile.visivel ? "Online" : "Oculto"}
                   </div>
 
-                  <div className="mt-5 grid w-full grid-cols-2 gap-2 md:grid-cols-4">
-                    {[
-                      ["Ganhos", currentServiceStatsStatus.loaded && !currentServiceStatsStatus.error ? formatMoneyBR(serviceStats.ganhosTotal) : "…"],
-                      ["Como Corre", currentServiceStatsStatus.loaded && !currentServiceStatsStatus.error ? formatMoneyBR(serviceStats.ganhosCorreTotal) : "…"],
-                      ["Como Pro", currentServiceStatsStatus.loaded && !currentServiceStatsStatus.error ? formatMoneyBR(serviceStats.ganhosProfTotal) : "…"],
-                      ["Serviços", currentServiceStatsStatus.loaded && !currentServiceStatsStatus.error ? serviceStats.comoCorre + serviceStats.comoProfissional : "…"],
-                    ].map(([label, value]) => (
-                      <div key={label} className="rounded-2xl border border-white/10 bg-white/[0.06] px-2 py-2">
-                        <div className="truncate text-base font-black md:text-lg">{value}</div>
-                        <div className="mt-0.5 text-[10px] font-bold uppercase tracking-[0.08em] text-slate-400">{label}</div>
-                      </div>
-                    ))}
-                  </div>
+                  <ProfileEarningsSummary
+                    uid={uid}
+                    finishedServices={currentServiceStatsStatus.loaded && !currentServiceStatsStatus.error
+                      ? serviceStats.comoCorre + serviceStats.comoProfissional
+                      : "…"}
+                  />
                   {currentServiceStatsStatus.error ? (
                     <div role="alert" className="mt-3 w-full rounded-2xl border border-amber-300/30 bg-amber-400/10 px-3 py-2 text-xs font-bold text-amber-100">
                       {currentServiceStatsStatus.error}

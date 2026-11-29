@@ -22,6 +22,8 @@ const EDITABLE_FIELDS = Object.freeze([
   'categoriaId',
   'categoriaNome',
   'faixaPreco',
+  'modalidadePreco',
+  'precoCentavos',
   'tempoMedio',
   'regiao',
   'atendeDomicilio',
@@ -187,8 +189,10 @@ function normalizeStoredService(value, serviceId, now) {
 function buildEditedService({ current, patch, serviceId, expectedRevision, now }) {
   validateClientServiceInput(patch, { partial: true })
   const normalizedCurrent = normalizeStoredService(current, serviceId, now)
+  const priceBase = { ...normalizedCurrent }
+  if (patch.modalidadePreco === 'sob_orcamento') delete priceBase.precoCentavos
   const service = normalizeProfessionalService({
-    ...normalizedCurrent,
+    ...priceBase,
     ...patch,
     schemaVersion: PROFESSIONAL_SERVICE_SCHEMA_VERSION,
     id: serviceId,

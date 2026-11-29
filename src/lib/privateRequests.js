@@ -370,7 +370,8 @@ export async function reconcilePrivateRequestInbox({ database, uid, entries = []
       try {
         const primarySnapshot = await get(ref(database, primaryPath))
         if (primarySnapshot.exists()) {
-          return { item, valid: true, orphan: false, removed: false, requestId }
+          const record = primarySnapshot.val()
+          return { item: { ...item, ...record, id: requestId, privateRequestId: requestId }, valid: true, orphan: false, removed: false, requestId }
         }
 
         const inboxPath = `privateRequestInbox/${currentUid}/${requestId}`

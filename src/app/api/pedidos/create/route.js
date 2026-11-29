@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server'
 import { getAuthenticatedUid, getCommercialDatabase, safeText } from '@/lib/commercialServer'
 import { createPublicationStamp } from '@/lib/pedidoPublication'
 import { buildPublicRequest } from '@/lib/publicRequests'
+import { NEGOTIATION_VERSION } from '@/lib/attendancePricing'
 import {
   canCreateClientOrder,
   getClientSubscriptionStatus,
@@ -48,6 +49,7 @@ function orderPayload({ input, id, uid, name, now }) {
     categoriaId: limitedText(input?.categoriaId || 'servicos_gerais', 100),
     categoriaLabel: limitedText(input?.categoriaLabel || 'Serviços gerais', 100),
     status: 'aberto',
+    atendimento: { negociacao: { versao: NEGOTIATION_VERSION, revisao: 0 } },
     local: safeLocation(input?.local),
     criador: { id: uid, nome: limitedText(name || 'Cliente', 80) || 'Cliente' },
     urgencia: limitedText(input?.urgencia || 'normal', 100).toLowerCase(),

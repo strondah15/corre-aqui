@@ -2,6 +2,7 @@
 
 import { useRef } from 'react'
 import { PROFESSIONAL_SERVICE_PHOTO_STATUS } from '@/lib/professionalPortfolioUiState'
+import { SERVICE_PRICE_MODES } from '@/lib/servicePricing'
 
 const inputClass = 'mt-1.5 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-bold text-blue-950 outline-none transition placeholder:text-slate-400 focus:border-blue-400 focus:ring-4 focus:ring-blue-100 dark:border-slate-700 dark:bg-slate-950 dark:text-blue-100 dark:focus:border-blue-500 dark:focus:ring-blue-950'
 
@@ -95,16 +96,33 @@ export default function ProfessionalServiceForm({
           </select>
         </Field>
 
-        <Field label="Preço ou faixa de preço" hint="Ex: A partir de R$ 80">
-          <input
-            value={draft.faixaPreco}
-            onChange={(event) => onFieldChange('faixaPreco', event.target.value)}
-            placeholder="A combinar"
-            maxLength={120}
-            inputMode="decimal"
+        <Field label="Modalidade de preço">
+          <select
+            value={draft.modalidadePreco}
+            onChange={(event) => onFieldChange('modalidadePreco', event.target.value)}
             className={inputClass}
-          />
+          >
+            {draft.legacyPrice ? <option value="">Manter preço anterior</option> : null}
+            {Object.entries(SERVICE_PRICE_MODES).map(([value, label]) => (
+              <option key={value} value={value}>{label}</option>
+            ))}
+          </select>
         </Field>
+
+        {!draft.modalidadePreco ? (
+          <p className="self-center text-sm font-semibold text-slate-600">Preço atual · {draft.faixaPreco}</p>
+        ) : draft.modalidadePreco !== 'sob_orcamento' ? (
+          <Field label="Valor em reais">
+            <input
+              value={draft.valorPreco}
+              onChange={(event) => onFieldChange('valorPreco', event.target.value)}
+              placeholder="Ex.: 80,00"
+              maxLength={16}
+              inputMode="decimal"
+              className={inputClass}
+            />
+          </Field>
+        ) : null}
 
         <Field label="Descrição">
           <textarea

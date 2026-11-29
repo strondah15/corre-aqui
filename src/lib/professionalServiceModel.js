@@ -1,3 +1,5 @@
+import { isServicePriceCents, isServicePriceMode, servicePriceLabel } from './servicePricing.js'
+
 export const PROFESSIONAL_SERVICE_SCHEMA_VERSION = 2
 export const PROFESSIONAL_SERVICE_LEGACY_DEFAULT_ID = 'legacy_profile_default'
 
@@ -20,6 +22,7 @@ export const PROFESSIONAL_SERVICE_LIMITS = Object.freeze({
 export const PROFESSIONAL_SERVICE_SCHEMA = Object.freeze({
   version: PROFESSIONAL_SERVICE_SCHEMA_VERSION,
   path: 'professionalServices/{uid}/{serviceId}',
+  optionalFields: Object.freeze(['modalidadePreco', 'precoCentavos']),
   fields: Object.freeze({
     schemaVersion: 'integer',
     id: 'string',
@@ -28,6 +31,8 @@ export const PROFESSIONAL_SERVICE_SCHEMA = Object.freeze({
     categoriaId: 'string',
     categoriaNome: 'string',
     faixaPreco: 'string',
+    modalidadePreco: 'optional_price_mode',
+    precoCentavos: 'optional_positive_integer',
     tempoMedio: 'string',
     regiao: 'string',
     atendeDomicilio: 'boolean',
@@ -41,6 +46,7 @@ export const PROFESSIONAL_SERVICE_SCHEMA = Object.freeze({
 })
 
 const CANONICAL_FIELDS = new Set(Object.keys(PROFESSIONAL_SERVICE_SCHEMA.fields))
+const OPTIONAL_PRICE_FIELDS = new Set(PROFESSIONAL_SERVICE_SCHEMA.optionalFields)
 const SERVICE_ID_PATTERN = /^[A-Za-z0-9_-]{1,120}$/
 const CATEGORY_ID_PATTERN = /^[a-z0-9_]{1,64}$/
 const PHOTO_INDEX_PATTERN = /^(0|[1-4])$/
@@ -197,7 +203,10 @@ export function normalizeProfessionalService(input = {}, options = {}) {
     descricao: firstText(source.descricao, source.description),
     categoriaId: firstText(source.categoriaId, source.categoryId),
     categoriaNome: firstText(source.categoriaNome, source.categoryName, source.categoria, source.category),
-    faixaPreco: firstText(source.faixaPreco, source.valor, source.preco, source.priceRange, source.price),
+    faixaPreco: servicePriceLabel(source.modalidadePreco, source.precoCentavos)
+      || firstText(source.faixaPreco, source.valor, source.preco, source.priceRange, source.price),
+    ...(Object.hasOwn(source, 'modalidadePreco') ? { modalidadePreco: source.modalidadePreco } : {}),
+    ...(Object.hasOwn(source, 'precoCentavos') ? { precoCentavos: source.precoCentavos } : {}),
     tempoMedio: firstText(source.tempoMedio, source.tempo, source.duration),
     regiao: firstText(source.regiao, source.regiaoAtendimento, source.region),
     atendeDomicilio: normalizeBoolean(firstDefined(source.atendeDomicilio, source.domicilio, source.homeService), true),
@@ -299,7 +308,7 @@ export function validateProfessionalService(service, options = {}) {
     if (!CANONICAL_FIELDS.has(field)) addError(errors, 'professional_service_unknown_field', field)
   })
   CANONICAL_FIELDS.forEach((field) => {
-    if (!Object.prototype.hasOwnProperty.call(value, field)) {
+    if (!OPTIONAL_PRICE_FIELDS.has(field) && !Object.hasOwn(value, field)) {
       addError(errors, 'professional_service_field_missing', field)
     }
   })
@@ -322,6 +331,17 @@ export function validateProfessionalService(service, options = {}) {
   }
   validateRequiredText(errors, value.categoriaNome, 'category_name', PROFESSIONAL_SERVICE_LIMITS.maxCategoryNameLength)
   validateRequiredText(errors, value.faixaPreco, 'price', PROFESSIONAL_SERVICE_LIMITS.maxPriceLength)
+  const modePresent = Object.hasOwn(value, 'modalidadePreco')
+  const centsPresent = Object.hasOwn(value, 'precoCentavos')
+  if (modePresent || centsPresent) {
+    if (!isServicePriceMode(value.modalidadePreco)) {
+      addError(errors, 'professional_service_price_mode_invalid', 'modalidadePreco')
+    } else if (value.modalidadePreco === 'sob_orcamento' ? centsPresent : !isServicePriceCents(value.precoCentavos)) {
+      addError(errors, 'professional_service_price_cents_invalid', 'precoCentavos')
+    } else if (value.faixaPreco !== servicePriceLabel(value.modalidadePreco, value.precoCentavos)) {
+      addError(errors, 'professional_service_price_label_invalid', 'faixaPreco')
+    }
+  }
   validateOptionalText(errors, value.tempoMedio, 'duration', PROFESSIONAL_SERVICE_LIMITS.maxDurationLength)
   validateOptionalText(errors, value.regiao, 'region', PROFESSIONAL_SERVICE_LIMITS.maxRegionLength)
 
