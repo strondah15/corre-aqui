@@ -12,7 +12,7 @@ export const PROFESSIONAL_SERVICE_PHOTO_STATUS = Object.freeze({
 })
 
 export function createProfessionalServiceDraft(service = {}, defaults = {}) {
-  const legacyPrice = Boolean(service?.id && !service.modalidadePreco)
+  const legacyPrice = !service?.modalidadePreco && Boolean(service?.id || String(service?.faixaPreco || '').trim())
   const cents = service?.precoCentavos || (legacyPrice ? parseServicePriceCents(service.faixaPreco) : 0)
   return {
     id: String(service?.id || ''),
@@ -21,7 +21,7 @@ export function createProfessionalServiceDraft(service = {}, defaults = {}) {
     categoriaId: String(service?.categoriaId || ''),
     categoriaNome: String(service?.categoriaNome || ''),
     faixaPreco: String(service?.faixaPreco || ''),
-    modalidadePreco: service?.modalidadePreco || (service?.id ? '' : 'fixo'),
+    modalidadePreco: service?.modalidadePreco || (legacyPrice ? '' : 'fixo'),
     valorPreco: cents ? (cents / 100).toFixed(2).replace('.', ',') : '',
     legacyPrice,
     descricao: String(service?.descricao || ''),
