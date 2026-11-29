@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ref, onValue, query, limitToLast } from '@/lib/firebaseDebug'
 import { database } from '@/lib/firebase'
 import CardProfissional from './CardProfissional'
@@ -11,6 +11,7 @@ import { buildProfessionalReputation } from '@/lib/professionalReputation'
 
 
 const safeStr = (v) => String(v || '').trim()
+const DIRECTORY_PREVIEW_SIZE = 4
 const DIRECTORY_PAGE_SIZE = 12
 let profissionaisCache = []
 let profissionaisCacheReady = false
@@ -99,100 +100,107 @@ function getCompactCategoryLabel(item = {}, mode = 'profissional') {
   )
 }
 
-function getCompactLocation(item = {}) {
+function getCompactLocation(item = {}, mode) {
   const profile = item?.profile || {}
   const profissional = item?.profissional || {}
   const corre = item?.corre || {}
+  const city = safeStr(item?.cidade || profile?.cidade || profissional?.cidade)
+  const district = safeStr(item?.bairro || profile?.bairro)
+  const area = safeStr(mode === 'corre' ? item?.correRegiao || corre?.regiao : item?.profCidadeAtende || profissional?.regiao)
+  if (area && ![city, district].some((part) => normalizeProfessionSearchText(part) === normalizeProfessionSearchText(area))) return area
+  return [...new Set([district, city].filter(Boolean))].join(', ') || area || safeStr(item?.regiao)
+}
 
-  return safeStr(
-    item?.bairro ||
-      profile?.bairro ||
-      item?.profCidadeAtende ||
-      profissional?.regiao ||
-      profissional?.cidade ||
-      item?.correRegiao ||
-      corre?.regiao ||
-      item?.cidade ||
-      profile?.cidade
+function DirectoryChevron({ className = 'h-5 w-5' }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" className={`${className} shrink-0 text-blue-700`} fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="m9 5 7 7-7 7" />
+    </svg>
   )
 }
 
-function CompactDirectoryCard({ item, mode, onAbrir }) {
+export function DirectoryModeSwitch({ mode, onChange }) {
+  return (
+    <div role="group" aria-label="Tipo de perfil" className="inline-grid shrink-0 grid-cols-2 rounded-full bg-blue-50 p-0.5">
+      {[
+        ['corre', 'Corre'],
+        ['profissional', 'Pro'],
+      ].map(([value, label]) => (
+        <button
+          key={value}
+          type="button"
+          aria-pressed={mode === value}
+          onClick={() => onChange(value)}
+          className={`min-h-9 rounded-full px-4 text-[13px] font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:px-5 sm:text-sm ${mode === value ? 'bg-[#073be4] text-white' : 'text-slate-600 hover:bg-blue-100'}`}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function DirectoryRow({ item, mode, onAbrir }) {
   const profile = item?.profile || {}
   const profissional = item?.profissional || {}
   const corre = item?.corre || {}
   const nome = safeStr(item?.nome || profile?.nome || 'Profissional')
-  const emoji = safeStr(item?.avatarEmoji || profile?.avatarEmoji || item?.perfil?.avatarEmoji) || (mode === 'corre' ? '⚡' : '💼')
+  const avatar = safeStr(item?.avatarEmoji || profile?.avatarEmoji || item?.perfil?.avatarEmoji)
+    || nome.split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase()
   const fotoURL = safeImageUrl(item?.fotoURL || profile?.fotoURL || profissional?.fotoURL || corre?.fotoURL || item?.photoURL || profile?.photoURL)
-  const tipoLabel = mode === 'corre' ? 'Corre rápido' : 'Profissional'
   const especialidade = getCompactCategoryLabel(item, mode)
-  const cidade = getCompactLocation(item) || 'Região não informada'
+  const cidade = getCompactLocation(item, mode) || 'Região não informada'
   const isOnline = item?.online === true
-  const reputation = buildProfessionalReputation(item)
-  const ratingLabel = reputation.rating ? `★ ${reputation.rating.toFixed(1).replace('.', ',')} · ${reputation.reviewCount}` : 'Novo no app'
-  const servicesLabel = `${reputation.completedServices} serviço${reputation.completedServices === 1 ? '' : 's'}`
-  const handleAbrir = () => onAbrir?.(item)
+  const completedServices = buildProfessionalReputation(item).completedServices
+  const servicesLabel = `${completedServices.toLocaleString('pt-BR')} serviço${completedServices === 1 ? '' : 's'}`
 
   return (
-    <article
-      className="group relative flex min-h-[176px] flex-col overflow-hidden rounded-[20px] border border-blue-100 bg-white p-3 text-left shadow-[0_8px_22px_rgba(15,23,42,0.08)] ring-1 ring-slate-900/[0.03] transition hover:-translate-y-0.5 hover:border-blue-200 hover:shadow-[0_12px_28px_rgba(37,99,235,0.12)] min-[390px]:min-h-[170px] md:min-h-[184px] md:p-3.5"
-    >
-      <div className="pointer-events-none absolute -right-8 -top-10 h-20 w-20 rounded-full bg-blue-100/70 blur-2xl" />
-      <div className="pointer-events-none absolute -bottom-10 -left-8 h-20 w-20 rounded-full bg-yellow-100/80 blur-2xl" />
-
-      <div className="relative flex min-w-0 items-start gap-2.5">
-        <div className="relative h-11 w-11 shrink-0 overflow-hidden rounded-2xl border border-white bg-slate-100 shadow-[0_8px_18px_rgba(15,23,42,0.12)] ring-[3px] ring-blue-50" aria-label={nome}>
-          {fotoURL ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img src={fotoURL} alt="" width="44" height="44" loading="lazy" decoding="async" className="absolute inset-0 h-full w-full object-cover" />
-          ) : (
-            <div className="grid h-full w-full place-items-center text-xl" aria-hidden="true">{emoji}</div>
-          )}
-          {isOnline ? <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-white bg-emerald-500" /> : null}
-        </div>
-
-        <div className="min-w-0 flex-1">
-          <h3 className="line-clamp-2 text-[13px] font-black leading-[1.08] text-slate-950 md:text-sm" title={nome}>
-            {nome}
-          </h3>
-          <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5">
-            <span className={[
-              'rounded-full px-2 py-0.5 text-[9px] font-black uppercase tracking-[0.08em]',
-              mode === 'corre' ? 'bg-amber-100 text-amber-800' : 'bg-blue-100 text-blue-800',
-            ].join(' ')}>
-              {tipoLabel}
-            </span>
-            {isOnline ? (
-              <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[9px] font-black uppercase tracking-[0.08em] text-emerald-700">
-                Online
-              </span>
-            ) : null}
-          </div>
-        </div>
-      </div>
-
-      <div className="relative mt-2 min-w-0 space-y-1">
-        <p className="truncate text-[11px] font-black text-slate-700 md:text-xs" title={especialidade}>
-          {especialidade}
-        </p>
-        <p className="truncate text-[11px] font-semibold text-slate-500" title={cidade}>
-          {cidade}
-        </p>
-        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] font-black text-slate-500 md:text-[11px]">
-          <span className={reputation.rating ? 'text-amber-600' : 'text-slate-500'}>{ratingLabel}</span>
-          <span aria-hidden="true">·</span>
-          <span>{servicesLabel}</span>
-        </div>
-      </div>
-
+    <li className="relative after:pointer-events-none after:absolute after:right-0 after:bottom-0 after:left-16 after:h-px after:bg-slate-200 last:after:hidden min-[480px]:after:left-20">
       <button
         type="button"
-        onClick={handleAbrir}
-        className="relative mt-auto h-9 w-full rounded-xl bg-blue-600 px-3 text-[11px] font-black text-white shadow-[0_8px_18px_rgba(37,99,235,0.2)] transition hover:bg-blue-500 active:scale-[0.98] md:h-10 md:text-xs"
+        onClick={() => onAbrir?.(item)}
+        className="grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 py-3.5 text-left transition-colors hover:bg-blue-50/45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 min-[480px]:gap-4 min-[480px]:py-4"
       >
-        Ver perfil
+        <span className="relative grid h-13 w-13 place-items-center rounded-full bg-blue-50 text-sm font-bold text-blue-800 min-[480px]:h-16 min-[480px]:w-16">
+          <span aria-hidden="true">{avatar}</span>
+          {fotoURL ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img key={fotoURL} src={fotoURL} alt="" width="64" height="64" loading="lazy" decoding="async" onError={(event) => { event.currentTarget.hidden = true }} className="absolute inset-0 h-full w-full rounded-full object-cover" />
+          ) : null}
+          {isOnline ? (
+            <span className="absolute right-0 bottom-0 h-3.5 w-3.5 rounded-full border-2 border-white bg-green-500 sm:h-4 sm:w-4">
+              <span className="sr-only">Online</span>
+            </span>
+          ) : null}
+        </span>
+        <span className="min-w-0">
+          <span className="block truncate text-[15px] leading-tight font-extrabold text-slate-950 min-[480px]:text-lg" title={nome}>{nome}</span>
+          <span className="mt-1 flex min-w-0 items-center gap-1.5 text-xs leading-tight font-semibold text-slate-600 min-[480px]:text-sm">
+            <span className="truncate" title={especialidade}>{especialidade}</span>
+            <span aria-hidden="true">·</span>
+            <span className="shrink-0">{servicesLabel}</span>
+          </span>
+          <span className="mt-1 flex min-w-0 items-center gap-1.5 text-xs leading-tight text-slate-500 min-[480px]:text-sm">
+            <svg aria-hidden="true" viewBox="0 0 20 20" className="h-3.5 w-3.5 shrink-0" fill="currentColor">
+              <path fillRule="evenodd" d="M10 1.5a6 6 0 0 0-6 6c0 4.1 6 10.75 6 10.75S16 11.6 16 7.5a6 6 0 0 0-6-6Zm0 8.1a2.1 2.1 0 1 0 0-4.2 2.1 2.1 0 0 0 0 4.2Z" clipRule="evenodd" />
+            </svg>
+            <span className="truncate" title={cidade}>{cidade}</span>
+          </span>
+        </span>
+        <DirectoryChevron />
       </button>
-    </article>
+    </li>
+  )
+}
+
+function DirectoryRows({ items, mode, onAbrir }) {
+  if (items.length === 0) {
+    return <p className="py-5 text-sm text-slate-600">Nenhum perfil encontrado com esses filtros.</p>
+  }
+  return (
+    <ul>
+      {items.map((item) => <DirectoryRow key={item.uid} item={item} mode={mode} onAbrir={onAbrir} />)}
+    </ul>
   )
 }
 
@@ -357,6 +365,7 @@ export default function ListaProfissionais({
   itemsSource = null,
   onAbrirPerfil,
   onAgendar,
+  onModeChange,
   showHeader = true,
   compact = false,
 }) {
@@ -366,6 +375,9 @@ export default function ListaProfissionais({
   const [buscaLocal, setBuscaLocal] = useState(search || '')
   const [categoriaLocal, setCategoriaLocal] = useState(categoriaId || '')
   const [visibleLimit, setVisibleLimit] = useState(DIRECTORY_PAGE_SIZE)
+  const [directoryOpen, setDirectoryOpen] = useState(false)
+  const dialogRef = useRef(null)
+  const dialogId = useId()
   const sourceItems = useMemo(
     () => (hasExternalItems ? normalizeUsers(itemsSource) : items).filter((item) => canAppearInPublicDirectory(item)),
     [hasExternalItems, itemsSource, items]
@@ -486,8 +498,74 @@ export default function ListaProfissionais({
     window.open(url, '_blank', 'noopener,noreferrer')
   }, [])
 
-  const renderedItems = compact ? filtrados.slice(0, visibleLimit) : filtrados
-  const hasMore = compact && visibleLimit < filtrados.length
+  if (compact) {
+    return (
+      <div>
+        <DirectoryRows items={filtrados.slice(0, DIRECTORY_PREVIEW_SIZE)} mode={mode} onAbrir={onAbrirPerfil} />
+        <div className="border-t border-slate-200">
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            aria-controls={dialogId}
+            onClick={() => {
+              const dialog = dialogRef.current
+              if (!dialog || dialog.open) return
+              dialog.showModal()
+              setVisibleLimit(DIRECTORY_PAGE_SIZE)
+              setDirectoryOpen(true)
+            }}
+            className="mx-auto flex min-h-12 items-center justify-center gap-2 px-2.5 text-center text-sm font-bold text-blue-700 hover:text-blue-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:text-base"
+          >
+            Ver todos os profissionais
+            <DirectoryChevron />
+          </button>
+        </div>
+        <dialog
+          id={dialogId}
+          ref={dialogRef}
+          aria-labelledby={`${dialogId}-title`}
+          onClose={() => {
+            if (!dialogRef.current?.open) setDirectoryOpen(false)
+          }}
+          className="fixed inset-0 m-auto max-h-[85dvh] w-11/12 max-w-xl overflow-y-auto overscroll-contain rounded-2xl bg-white text-slate-950 backdrop:bg-slate-900/35"
+        >
+          <div className="sticky top-0 z-10 flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-slate-200 bg-white px-4 py-3 sm:px-5">
+            <h2 id={`${dialogId}-title`} className="mr-auto text-base font-extrabold sm:text-lg">Profissionais e Corres</h2>
+            {onModeChange ? <DirectoryModeSwitch mode={mode} onChange={onModeChange} /> : null}
+            <button
+              type="button"
+              aria-label="Fechar a lista"
+              onClick={() => dialogRef.current?.close()}
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-slate-100 text-xl text-slate-700 hover:bg-slate-200 focus-visible:outline-2 focus-visible:outline-blue-700"
+            >
+              <span aria-hidden="true">×</span>
+            </button>
+          </div>
+          {directoryOpen ? (
+            <div className="px-4 pb-3 sm:px-5">
+              <DirectoryRows
+                items={filtrados.slice(0, visibleLimit)}
+                mode={mode}
+                onAbrir={(item) => {
+                  dialogRef.current?.close()
+                  onAbrirPerfil?.(item)
+                }}
+              />
+              {visibleLimit < filtrados.length ? (
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit((value) => value + DIRECTORY_PAGE_SIZE)}
+                  className="mx-auto block min-h-11 px-3 text-sm font-bold text-blue-700 hover:text-blue-900 focus-visible:outline-2 focus-visible:outline-blue-700"
+                >
+                  Carregar mais
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </dialog>
+      </div>
+    )
+  }
 
   const glass =
     'bg-white/[0.08] border border-white/10 shadow-[0_22px_80px_rgba(0,0,0,0.22)] ring-1 ring-white/5 backdrop-blur-xl'
@@ -553,7 +631,7 @@ export default function ListaProfissionais({
       </div>
       ) : null}
 
-      <div className={`${showHeader ? 'bg-white/[0.03]' : 'bg-transparent'} p-2 md:p-3 ${compact ? 'sm:p-3' : 'sm:p-4'}`}>
+      <div className={`${showHeader ? 'bg-white/[0.03]' : 'bg-transparent'} p-2 sm:p-4 md:p-3`}>
         {loading ? (
           <div className="text-sm text-slate-300">Carregando profissionais…</div>
         ) : filtrados.length === 0 ? (
@@ -564,37 +642,10 @@ export default function ListaProfissionais({
             </div>
           </div>
         ) : (
-          <div className={compact ? 'space-y-3' : ''}>
-            <div className={compact ? 'grid grid-cols-1 items-stretch gap-2.5 min-[360px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5' : 'grid grid-cols-1 items-stretch gap-2.5 md:grid-cols-2 md:gap-4 xl:grid-cols-3 2xl:grid-cols-4'}>
-              {renderedItems.map((u) => (
-                compact ? (
-                  <CompactDirectoryCard
-                    key={u.uid}
-                    item={u}
-                    mode={mode}
-                    onAbrir={onAbrirPerfil}
-                  />
-                ) : (
-                  <CardProfissional
-                    key={u.uid}
-                    item={u}
-                    onAbrir={onAbrirPerfil}
-                    onWhatsapp={openWhatsapp}
-                    onAgendar={onAgendar}
-                  />
-                )
-              ))}
-            </div>
-
-            {hasMore ? (
-              <button
-                type="button"
-                onClick={() => setVisibleLimit((value) => value + DIRECTORY_PAGE_SIZE)}
-                className="mx-auto flex h-10 min-w-[180px] items-center justify-center rounded-full border border-white/15 bg-white/10 px-4 text-xs font-black text-white shadow-[0_10px_24px_rgba(15,23,42,0.18)] transition hover:bg-white/15 active:scale-[0.98]"
-              >
-                Carregar mais {Math.min(DIRECTORY_PAGE_SIZE, filtrados.length - visibleLimit)}
-              </button>
-            ) : null}
+          <div className="grid grid-cols-1 items-stretch gap-2.5 md:grid-cols-2 md:gap-4 xl:grid-cols-3 2xl:grid-cols-4">
+            {filtrados.map((u) => (
+              <CardProfissional key={u.uid} item={u} onAbrir={onAbrirPerfil} onWhatsapp={openWhatsapp} onAgendar={onAgendar} />
+            ))}
           </div>
         )}
       </div>

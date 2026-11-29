@@ -3,7 +3,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CATEGORIES, categoryMatches, getCategoryById } from '@/constants/categories'
 import { getProfessionDisplayName, getProfessionSearchText, normalizeProfessionSearchText } from '@/constants/professions'
-import ListaProfissionais from './ListaProfissionais'
+import ListaProfissionais, { DirectoryModeSwitch } from './ListaProfissionais'
 import { ListPanelSkeleton } from './LoadingSkeletons'
 import { buildProfessionalReputation } from '@/lib/professionalReputation'
 import { canAppearInPublicDirectory } from '@/lib/publicWorkProfile'
@@ -652,6 +652,8 @@ const normalizeProvider = (u) => {
     portfolio,
     portfolioSchemaVersion,
     portfolioSource: portfolioSchemaVersion === 2 ? 'canonical' : 'legacy',
+    bairro: safeStr(u?.bairro || profile?.bairro),
+    cidade: safeStr(u?.cidade || u?.city || profile?.cidade || profile?.city),
     regiao: correRegiao || profCidadeAtende,
     local: okLoc ? { lat, lng } : null,
     reputation: buildProfessionalReputation(u),
@@ -1436,34 +1438,16 @@ export default function ClienteHome({
           ) : null}
         </section>
 
-        <section id="profissionais-corres" data-tutorial="profissionais" className="mt-6 scroll-mt-24 md:mt-10">
-          <div className="mb-3 flex items-center justify-between gap-3">
-            <div>
-              <h2 className="text-2xl font-black leading-none text-slate-950 md:text-4xl">Profissionais e Corres</h2>
-              <p className="mt-1 text-sm font-semibold text-slate-400">Explore pessoas cadastradas na sua regi&atilde;o.</p>
+        <section id="profissionais-corres" aria-labelledby="profissionais-corres-titulo" data-tutorial="profissionais" className="mt-7 scroll-mt-24 md:mt-10">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+            <div className="flex min-w-0 flex-[1_1_13rem] gap-2.5">
+              <span aria-hidden="true" className="my-0.5 w-1 shrink-0 rounded-full bg-[#ffd11c]" />
+              <div className="min-w-0">
+                <h2 id="profissionais-corres-titulo" className="text-[clamp(1.2rem,4.4vw,1.75rem)] leading-tight font-extrabold tracking-tight text-slate-950">Profissionais e Corres</h2>
+                <p className="mt-0.5 text-[13px] leading-snug font-medium text-slate-500 min-[480px]:text-sm">Encontre quem resolve perto de você.</p>
+              </div>
             </div>
-            <div className="grid grid-cols-2 rounded-full bg-slate-100 p-1">
-              <button
-                type="button"
-                onClick={() => setModo('corre')}
-                className={[
-                  'rounded-full px-3 py-1.5 text-xs font-black',
-                  modo === 'corre' ? 'bg-slate-950 text-white' : 'text-slate-500',
-                ].join(' ')}
-              >
-                Corre
-              </button>
-              <button
-                type="button"
-                onClick={() => setModo('profissional')}
-                className={[
-                  'rounded-full px-3 py-1.5 text-xs font-black',
-                  modo === 'profissional' ? 'bg-slate-950 text-white' : 'text-slate-500',
-                ].join(' ')}
-              >
-                Pro
-              </button>
-            </div>
+            <div className="ml-auto"><DirectoryModeSwitch mode={modo} onChange={setModo} /></div>
           </div>
 
           {profilesError ? (
@@ -1473,21 +1457,17 @@ export default function ClienteHome({
           ) : null}
 
           {profilesLoading && !providers.length ? (
-            <ListPanelSkeleton label="Carregando profissionais" dark rows={4} showHeader={false} />
+            <ListPanelSkeleton label="Carregando profissionais" rows={4} showHeader={false} />
           ) : (
-            <div className="overflow-hidden rounded-[24px] bg-slate-950 p-1.5 md:rounded-[30px] md:p-2">
-              <ListaProfissionais
-                mode={modo}
-                categoriaId={catId}
-                search={busca}
-                limit={200}
-                itemsSource={providers}
-                onAbrirPerfil={onAbrirPerfil}
-                onAgendar={onAgendar}
-                showHeader={false}
-                compact
-              />
-            </div>
+            <ListaProfissionais
+              mode={modo}
+              onModeChange={setModo}
+              categoriaId={catId}
+              search={busca}
+              itemsSource={providers}
+              onAbrirPerfil={onAbrirPerfil}
+              compact
+            />
           )}
         </section>
       </div>
