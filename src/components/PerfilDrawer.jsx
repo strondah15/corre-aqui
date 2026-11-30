@@ -464,10 +464,12 @@ function ConfigSection({ id, title, description, icon, tone, open, onToggle, chi
 }
 
 function NotificationSoundSettings() {
-  const { feed, changeSound, previewSound } = useNotificationFeed();
+  const { feed, changeSound, previewSound, changeChatEffects } = useNotificationFeed();
   const [pending, setPending] = useState(null);
+  const [pendingEffects, setPendingEffects] = useState(null);
   const [feedback, setFeedback] = useState("");
   const enabled = pending ?? feed.preferences?.sound ?? true;
+  const effectsEnabled = pendingEffects ?? feed.preferences?.chatEffects ?? true;
   const available = Boolean(feed.uid && feed.preferences);
 
   async function change(enabledValue) {
@@ -483,6 +485,14 @@ function NotificationSoundSettings() {
     if (!await previewSound()) setFeedback("Não foi possível tocar o som agora. Tente novamente com o app aberto.");
   }
 
+  async function changeEffects(enabledValue) {
+    setPendingEffects(enabledValue);
+    setFeedback("");
+    const saved = await changeChatEffects(feed.uid, enabledValue);
+    setPendingEffects(null);
+    if (!saved) setFeedback("Não foi possível salvar os efeitos sonoros das conversas.");
+  }
+
   return (
     <>
       <ConfigRow icon="♪" title="Som das notificações" description={`${enabled ? "Ativado" : "Desativado"} com o app aberto.`} tone="violet">
@@ -490,6 +500,10 @@ function NotificationSoundSettings() {
       </ConfigRow>
       <ConfigRow icon="▷" title="Ouvir som" description="Reproduza o som oficial neste dispositivo." tone="violet" onClick={available ? listen : undefined}>
         <span className="text-xl font-black text-violet-600" aria-hidden="true">&rarr;</span>
+      </ConfigRow>
+      <ConfigRow icon="♪" title="Efeitos sonoros das conversas" description="Sons de envio e de gravação de áudio." tone="violet">
+        <ConfigToggle checked={effectsEnabled} disabled={!available || pendingEffects !== null} onChange={changeEffects}
+          label="Efeitos sonoros das conversas" tone="violet" />
       </ConfigRow>
       {feedback ? <p role="status" className="px-3 py-2 text-xs font-semibold text-violet-800">{feedback}</p> : null}
     </>

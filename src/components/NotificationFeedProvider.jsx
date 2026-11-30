@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { onAuthStateChanged } from 'firebase/auth'
 import { auth, database } from '@/lib/firebase'
 import { limitToLast, onValue, query, ref, set } from '@/lib/firebaseDebug'
+import { trustedNotificationId } from '@/lib/notificationPolicy'
 import {
   createNotificationAudio,
   createNotificationSoundSession,
@@ -33,6 +34,8 @@ export function useNotificationFeed(expectedUid) {
     return {
       feed: emptyFeed, changeSound: async () => false, previewSound: async () => false,
       observeOpenOrders: () => {}, isActiveChat: () => false,
+      changeChatEffects: async () => false, observeChatMessages: () => {},
+      beginChatCapture: () => ({ ready: Promise.resolve(), release: () => {} }), playChatEffect: () => {},
     }
   }
   const { feed, ...actions } = runtime
@@ -142,19 +145,41 @@ export default function NotificationFeedProvider({ children }) {
     }
   }, [user])
 
-  const changeSound = useCallback(async (enabled) => {
+  const changeAudioPreference = useCallback(async (field, enabled, expectedUid) => {
     const session = runtimeRef.current
-    if (!session?.isCurrent()) return false
+    if (!session?.isCurrent() || (expectedUid && session.user.uid !== expectedUid)) return false
     try {
-      await set(ref(database, `users/${session.user.uid}/settings/ui/notificationSoundEnabled`), enabled === true)
+      await set(ref(database, `users/${session.user.uid}/settings/ui/${field}`), enabled === true)
       return session.isCurrent()
     } catch {
       return false
     }
   }, [])
 
+  const changeSound = useCallback((enabled) => changeAudioPreference('notificationSoundEnabled', enabled), [changeAudioPreference])
+  const changeChatEffects = useCallback((uid, enabled) => changeAudioPreference('chatEffectsEnabled', enabled, uid), [changeAudioPreference])
   const previewSound = useCallback(async () => runtimeRef.current?.sound.preview() ?? false, [])
   const isActiveChat = useCallback((id) => Boolean(id && (mentionsChat.current || currentChatId()) === id), [])
+  const beginChatCapture = useCallback((uid) => {
+    const session = runtimeRef.current
+    return session?.user.uid === uid ? session.sound.beginChatCapture() : null
+  }, [])
+  const playChatEffect = useCallback((uid, name) => {
+    const session = runtimeRef.current
+    if (session?.user.uid === uid) session.sound.playChatEffect(name)
+  }, [])
+  const observeChatMessages = useCallback((uid, chatId, counterpart, messages) => {
+    const session = runtimeRef.current
+    if (!session?.isCurrent() || session.user.uid !== uid) return
+    const scope = `chat:${chatId}`
+    if (!messages) { session.sound.resetScope(scope); return }
+    if (!counterpart || !isActiveChat(chatId)) return
+    session.sound.setActiveChat(chatId)
+    session.sound.observe(scope, messages.filter((msg) => msg.renderKind === 'message' && msg.userId === counterpart).map((msg) => ({
+      id: trustedNotificationId({ type: 'nova_mensagem', sourceId: chatId, toUid: uid, messageId: msg.id }),
+      notification: { tipo: 'nova_mensagem', conversaId: chatId, fromUid: counterpart, toUid: uid, criadoEm: msg.timestampMs },
+    })), true)
+  }, [isActiveChat])
   const observeOpenOrders = useCallback((uid, orders, eligibleIds) => {
     const session = runtimeRef.current
     if (!session?.isCurrent() || session.user.uid !== uid) return
@@ -175,7 +200,8 @@ export default function NotificationFeedProvider({ children }) {
   const value = useMemo(() => ({
     feed: user && snapshot.user === user ? snapshot : emptyFeed,
     changeSound, previewSound, isActiveChat, observeOpenOrders,
-  }), [changeSound, isActiveChat, observeOpenOrders, previewSound, snapshot, user])
+    changeChatEffects, beginChatCapture, playChatEffect, observeChatMessages,
+  }), [changeSound, isActiveChat, observeOpenOrders, previewSound, changeChatEffects, beginChatCapture, playChatEffect, observeChatMessages, snapshot, user])
 
   return <FeedContext.Provider value={value}>{children}</FeedContext.Provider>
 }

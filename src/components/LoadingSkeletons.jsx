@@ -57,36 +57,36 @@ export function ListPanelSkeleton({
 
 export function ChatScreenSkeleton() {
   return (
-    <div role="status" aria-live="polite" aria-busy="true" className="flex h-full min-h-0 flex-col bg-[#050b12] text-white">
+    <div role="status" aria-live="polite" aria-busy="true" className="flex h-full min-h-0 flex-col bg-[#f3f6fc] text-slate-950">
       <span className="sr-only">Carregando conversa e confirmando acesso</span>
       <div aria-hidden="true" className="flex h-full min-h-0 flex-col motion-safe:animate-pulse">
-        <div className="flex h-[72px] shrink-0 items-center gap-3 border-b border-white/10 bg-[#07111f] px-3 md:h-[82px] md:px-5">
-          <div className="h-11 w-11 rounded-2xl bg-white/10" />
+        <div className="flex h-[72px] shrink-0 items-center gap-3 border-b border-slate-200 bg-white px-3 md:h-[82px] md:px-5">
+          <div className="h-11 w-11 rounded-full bg-slate-200" />
           <div className="min-w-0 flex-1">
-            <SkeletonBar dark className="h-4 w-36 max-w-[55%]" />
-            <SkeletonBar dark className="mt-2 h-2.5 w-24" />
+            <SkeletonBar className="h-4 w-36 max-w-[55%]" />
+            <SkeletonBar className="mt-2 h-2.5 w-24" />
           </div>
-          <div className="h-10 w-10 rounded-2xl bg-white/[0.07]" />
+          <div className="h-10 w-10 rounded-full bg-slate-100" />
         </div>
 
         <div className="flex min-h-0 flex-1 flex-col justify-end gap-3 overflow-hidden px-3 py-4 md:px-5">
-          <div className="w-[72%] max-w-md rounded-[20px] rounded-bl-md bg-white/[0.07] p-3">
-            <SkeletonBar dark className="h-3 w-4/5" />
-            <SkeletonBar dark className="mt-2 h-3 w-3/5" />
+          <div className="w-[72%] max-w-md rounded-[20px] rounded-bl-md border border-slate-200 bg-white p-3">
+            <SkeletonBar className="h-3 w-4/5" />
+            <SkeletonBar className="mt-2 h-3 w-3/5" />
           </div>
-          <div className="ml-auto w-[64%] max-w-sm rounded-[20px] rounded-br-md bg-blue-500/20 p-3">
-            <SkeletonBar dark className="h-3 w-full" />
-            <SkeletonBar dark className="mt-2 h-3 w-1/2" />
+          <div className="ml-auto w-[64%] max-w-sm rounded-[20px] rounded-br-md border border-blue-200 bg-blue-50 p-3">
+            <SkeletonBar className="h-3 w-full" />
+            <SkeletonBar className="mt-2 h-3 w-1/2" />
           </div>
-          <div className="w-[55%] max-w-xs rounded-[20px] rounded-bl-md bg-white/[0.07] p-3">
-            <SkeletonBar dark className="h-3 w-3/4" />
+          <div className="w-[55%] max-w-xs rounded-[20px] rounded-bl-md border border-slate-200 bg-white p-3">
+            <SkeletonBar className="h-3 w-3/4" />
           </div>
         </div>
 
-        <div className="shrink-0 border-t border-white/10 bg-[#07111f] p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] md:px-5">
-          <div className="flex h-12 items-center gap-2 rounded-2xl border border-white/10 bg-white/[0.05] px-3">
-            <div className="h-7 w-7 rounded-full bg-white/10" />
-            <SkeletonBar dark className="h-3 flex-1" />
+        <div className="shrink-0 border-t border-slate-200 bg-white p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] md:px-5">
+          <div className="flex h-12 items-center gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-3">
+            <div className="h-7 w-7 rounded-full bg-slate-200" />
+            <SkeletonBar className="h-3 flex-1" />
             <div className="h-8 w-8 rounded-xl bg-blue-500/25" />
           </div>
         </div>

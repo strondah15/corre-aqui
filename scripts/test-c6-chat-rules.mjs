@@ -193,7 +193,8 @@ const canClientWriteConversationPayload = (payload = {}) => payload.unread !== t
 assert.equal(canClientWriteConversationPayload({ pedidoId: 'p', outroId: 'A', unread: true }), false, 'validate filha nega unread=true mesmo quando write pai permite')
 assert.equal(canClientWriteConversationPayload({ pedidoId: 'p', outroId: 'A', unread: false }), true, 'payload sem unread proibido permanece compatível')
 
-assert.match(chatSource, /MIME_ANEXOS_CHAT/, 'UI limita MIME permitido')
+assert.match(chatSource, /MIME_IMAGENS_CHAT\.has\(mime\) \? mime : chatVoiceMime\(mime\)/, 'UI mantém a lista de formatos permitidos')
+assert.match(chatSource, /tipo === 'audio' \? await prepareChatVoiceFile\(file, mime\)/, 'gravação usa conteúdo validado e MIME canônico')
 assert.match(chatSource, /isUrlAnexoChatSeguro/, 'renderização confere URL de anexo')
 assert.match(chatSource, /noopener noreferrer/, 'link de imagem segura janela externa')
 assert.doesNotMatch(chatSource, /dangerouslySetInnerHTML|innerHTML|eval\(|new Function/, 'chat não injeta HTML ou executa texto')

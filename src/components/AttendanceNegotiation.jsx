@@ -79,28 +79,28 @@ export default function AttendanceNegotiation({ record, attendanceId, kind, uid,
   }
 
   return (
-    <section aria-label="Negociação de valor" aria-busy={busy} className="max-h-[42dvh] shrink-0 overflow-y-auto border-b border-white/10 bg-[#071625] px-3 py-2 text-xs text-white sm:px-5">
+    <section aria-label="Negociação de valor" aria-busy={busy} className="max-h-[42dvh] shrink-0 overflow-y-auto border-b border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 sm:px-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         {agreement ? (
-          <p className="font-semibold text-emerald-200">Valor acordado <strong className="ml-1">{formatServicePriceCents(agreement.valorCentavos)}</strong></p>
-        ) : <p className="font-semibold text-slate-200">{pending ? 'Negociação de valor' : 'Valor a combinar'}</p>}
+          <p className="font-semibold text-emerald-800">Valor acordado <strong className="ml-1">{formatServicePriceCents(agreement.valorCentavos)}</strong></p>
+        ) : <p className="font-semibold text-slate-700">{pending ? 'Negociação de valor' : 'Valor a combinar'}</p>}
         {available && isProfessional && !editing ? (
-          <button type="button" className={`${actionClass} bg-cyan-100 text-blue-950`} onClick={() => setEditing(true)} disabled={busy}>
+          <button type="button" className={`${actionClass} bg-blue-700 text-white`} onClick={() => setEditing(true)} disabled={busy}>
             {pending || agreement ? 'Enviar proposta' : 'Definir valor'}
           </button>
         ) : null}
       </div>
 
       {pending && available ? (
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-300/25 bg-cyan-300/[0.09] px-3 py-2">
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-100 bg-blue-50 px-3 py-2">
           <div>
-            <p className="text-[11px] font-semibold text-cyan-200">Proposta pendente</p>
+            <p className="text-[11px] font-semibold text-blue-800">Proposta pendente</p>
             <p className="mt-0.5 text-sm font-black tabular-nums">{formatServicePriceCents(pending.valorCentavos)}</p>
           </div>
-          {isProfessional ? <span className="text-slate-200">Aguardando o cliente</span> : (
+          {isProfessional ? <span className="text-slate-700">Aguardando o cliente</span> : (
             <div className="flex flex-wrap gap-2">
-              <button type="button" className={`${actionClass} border border-slate-500 text-slate-100`} disabled={busy} onClick={() => void send('reject', pending.id)}>Recusar</button>
-              <button type="button" className={`${actionClass} bg-emerald-300 text-emerald-950`} disabled={busy} onClick={() => void send('accept', pending.id)}>Aceitar</button>
+              <button type="button" className={`${actionClass} border border-slate-300 text-slate-700`} disabled={busy} onClick={() => void send('reject', pending.id)}>Recusar</button>
+              <button type="button" className={`${actionClass} bg-emerald-700 text-white`} disabled={busy} onClick={() => void send('accept', pending.id)}>Aceitar</button>
             </div>
           )}
         </div>
@@ -108,29 +108,29 @@ export default function AttendanceNegotiation({ record, attendanceId, kind, uid,
 
       {editing && available ? (
         <form className="mt-2 space-y-2" onSubmit={(event) => { event.preventDefault(); void send('propose') }}>
-          <label className="block font-semibold text-slate-200">
+          <label className="block font-semibold text-slate-700">
             Valor em reais
             <input className="mt-1 min-h-11 w-full rounded-xl border border-slate-500 bg-white px-3 text-base font-semibold text-slate-950 sm:max-w-64" inputMode="decimal" autoComplete="off" maxLength={16} placeholder="Ex.: 80,00" value={amount} disabled={busy} onChange={(event) => setAmount(event.target.value)} />
           </label>
-          {agreement ? <p className="text-slate-300">O valor atual vale até o cliente aceitar outra proposta.</p> : null}
-          {pending ? <p className="text-slate-300">O envio substitui a proposta pendente.</p> : null}
+          {agreement ? <p className="text-slate-700">O valor atual vale até o cliente aceitar outra proposta.</p> : null}
+          {pending ? <p className="text-slate-700">O envio substitui a proposta pendente.</p> : null}
           <div className="flex flex-wrap gap-2">
-            <button type="button" className={`${actionClass} border border-slate-500 text-slate-100`} disabled={busy} onClick={() => { setEditing(false); setError('') }}>Fechar</button>
-            <button type="submit" className={`${actionClass} bg-cyan-100 text-blue-950`} disabled={busy}>Enviar proposta</button>
+            <button type="button" className={`${actionClass} border border-slate-300 text-slate-700`} disabled={busy} onClick={() => { setEditing(false); setError('') }}>Fechar</button>
+            <button type="submit" className={`${actionClass} bg-blue-700 text-white`} disabled={busy}>Enviar proposta</button>
           </div>
         </form>
       ) : null}
 
-      {busy ? <p className="mt-2 text-slate-200" role="status">Confirmando…</p> : null}
-      {error ? <p className="mt-2 font-semibold text-rose-200" role="alert">{error}</p> : null}
+      {busy ? <p className="mt-2 text-slate-700" role="status">Confirmando…</p> : null}
+      {error ? <p className="mt-2 font-semibold text-rose-800" role="alert">{error}</p> : null}
       {history.length ? (
         <details className="mt-1">
-          <summary className="w-fit cursor-pointer py-2 font-semibold text-slate-300">Histórico de propostas</summary>
-          <ul className="divide-y divide-white/10">
+          <summary className="w-fit cursor-pointer py-2 font-semibold text-slate-700">Histórico de propostas</summary>
+          <ul className="divide-y divide-slate-200">
             {history.map((proposal) => (
               <li key={proposal.id} className="flex flex-wrap justify-between gap-x-3 gap-y-1 py-2">
                 <strong>{formatServicePriceCents(proposal.valorCentavos)}</strong>
-                <span className="text-slate-300">
+                <span className="text-slate-700">
                   {proposal.status === 'pendente' && !available ? 'Atendimento encerrado' : statusLabels[proposal.status]}
                   {proposal.id === state.acordoId ? ' · Valor acordado' : ''}
                 </span>

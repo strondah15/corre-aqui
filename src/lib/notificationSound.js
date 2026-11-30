@@ -5,6 +5,7 @@ const FRESH_EVENT_MS = 30_000
 const SOUND_GAP_MS = 2_000
 const MAX_TRACKED_EVENTS = 256
 const MAX_SHARED_EVENTS = 24
+const chatEffectTones = Object.freeze({ send: [580, 820], recordStart: [460, 660], recordEnd: [660, 490], recordCancel: [360, 240] })
 
 const categoryByType = Object.freeze({
   novo_pedido: 'orders',
@@ -39,6 +40,7 @@ export function resolveNotificationSoundPreferences(account = {}) {
   return {
     enabled: account.notificacoes !== false && profile.notificacoes !== false,
     sound: settingsUi.notificationSoundEnabled !== false,
+    chatEffects: settingsUi.chatEffectsEnabled !== false,
     categories: settingsUi.notificationPreferences ?? profile.notificationPreferences ?? account.notificationPreferences ?? {},
   }
 }
@@ -72,20 +74,43 @@ export function createNotificationAudio({ createContext, fetchAudio }) {
   let source = null
 
   function stop() {
-    if (!source) return
+    if (!source) return false
     const active = source
     source = null
-    active.onended = null
-    try { active.stop() } catch {}
-    try { active.disconnect() } catch {}
+    active.node.onended = null
+    try { active.node.stop() } catch {}
+    active.finish()
+    return true
+  }
+
+  function output(node, dispose = () => {}) {
+    const finish = () => {
+      node.onended = null
+      if (source?.node === node) source = null
+      try { node.disconnect() } catch {}
+      dispose()
+    }
+    source = { node, finish }
+    node.onended = finish
+  }
+
+  function prepareEffects() {
+    try {
+      const audio = context || (context = createContext())
+      if (!audio) return Promise.resolve(false)
+      // Chrome needs resume to be called directly from the original interaction.
+      const resumed = audio.state === 'running' ? Promise.resolve() : Promise.resolve(audio.resume())
+      return resumed.then(() => context === audio && audio.state === 'running').catch(() => false)
+    } catch {
+      return Promise.resolve(false)
+    }
   }
 
   function prepare() {
     try {
-      const audio = context || (context = createContext())
+      const resumed = prepareEffects()
+      const audio = context
       if (!audio) return Promise.resolve(false)
-      // Calling resume synchronously inside the interaction is required by autoplay policy.
-      const resumed = audio.state === 'running' ? Promise.resolve() : Promise.resolve(audio.resume())
       if (!buffer && !loading) {
         request = new AbortController()
         const signal = request.signal
@@ -109,17 +134,43 @@ export function createNotificationAudio({ createContext, fetchAudio }) {
       const next = context.createBufferSource()
       next.buffer = buffer
       next.connect(context.destination)
-      next.onended = () => {
-        next.disconnect()
-        if (source === next) source = null
-      }
-      source = next
+      output(next)
       next.start()
       return true
     } catch {
       stop()
       return false
     }
+  }
+
+  function playEffect(name) {
+    if (!Object.hasOwn(chatEffectTones, name) || context?.state !== 'running' || source) return Promise.resolve(false)
+    const tone = chatEffectTones[name]
+    return new Promise((resolve) => {
+      let node
+      let gain
+      try {
+        node = context.createOscillator()
+        gain = context.createGain()
+        const start = context.currentTime
+        const end = start + 0.09
+        node.type = 'sine'
+        node.frequency.setValueAtTime(tone[0], start)
+        node.frequency.exponentialRampToValueAtTime(tone[1], end)
+        gain.gain.setValueAtTime(0.0001, start)
+        gain.gain.linearRampToValueAtTime(0.055, start + 0.012)
+        gain.gain.exponentialRampToValueAtTime(0.0001, end)
+        node.connect(gain)
+        gain.connect(context.destination)
+        output(node, () => { gain.disconnect(); resolve(true) })
+        node.start(start)
+        node.stop(end)
+      } catch {
+        if (source?.node === node) stop()
+        else { node?.disconnect(); gain?.disconnect() }
+        resolve(false)
+      }
+    })
   }
 
   function dispose() {
@@ -133,7 +184,12 @@ export function createNotificationAudio({ createContext, fetchAudio }) {
     try { Promise.resolve(previous?.close()).catch(() => {}) } catch {}
   }
 
-  return { prepare, play, stop, dispose, ready: () => context?.state === 'running' && Boolean(buffer) }
+  return {
+    prepare, prepareEffects, play, playEffect, stop, dispose,
+    ready: () => context?.state === 'running' && Boolean(buffer),
+    effectsReady: () => context?.state === 'running',
+    outputDrainMs: () => Math.max(60, Math.ceil(1_000 * ((context?.baseLatency || 0) + (context?.outputLatency || 0)))),
+  }
 }
 
 export function createNotificationSoundSession({ uid, audio, isCurrent, isVisible, storage, locks, clock = Date.now }) {
@@ -147,14 +203,16 @@ export function createNotificationSoundSession({ uid, audio, isCurrent, isVisibl
   let lastPlayedAt = -Infinity
   let foregroundSince = sessionStartedAt
   let preparing = false
+  let capture = null
 
   const live = () => !disposed && isCurrent() && isVisible()
   const enabled = () => live() && preferences?.enabled === true && preferences?.sound === true
+  const effectsEnabled = () => live() && preferences?.chatEffects === true
 
   function playEvent(key) {
     const play = () => {
       const now = clock()
-      if (!enabled() || now - lastPlayedAt < SOUND_GAP_MS) return
+      if (!enabled() || capture || now - lastPlayedAt < SOUND_GAP_MS) return
       let previous = []
       try {
         const stored = JSON.parse(storage?.getItem(sharedKey) || 'null')
@@ -179,7 +237,7 @@ export function createNotificationSoundSession({ uid, audio, isCurrent, isVisibl
     }
   }
 
-  function observe(scope, entries) {
+  function observe(scope, entries, fromChat = false) {
     if (disposed || !isCurrent()) return
     const wasReady = scopes.has(scope)
     const now = clock()
@@ -194,27 +252,31 @@ export function createNotificationSoundSession({ uid, audio, isCurrent, isVisibl
 
     let candidate = null
     for (const event of byKey.values()) {
-      if (seen.has(event.key)) continue
-      seen.set(event.key, now)
+      const inOpenChat = event.category === 'messages' && event.sourceId && activeChat === event.sourceId
+      if (fromChat && !inOpenChat) continue
+      const noticeSuppressed = !fromChat && inOpenChat
+      const previous = seen.get(event.key)
+      if (previous && !(fromChat && previous.noticeOnly)) continue
+      seen.set(event.key, { time: now, noticeOnly: noticeSuppressed && event.type === 'nova_mensagem' })
       if (!wasReady || event.time < foregroundSince || !event.eligible || event.read
         || !event.actor || event.actor === uid || (event.recipient && event.recipient !== uid)
         || preferences?.categories?.[event.category] === false
-        || (event.category === 'messages' && event.sourceId && activeChat === event.sourceId)) continue
+        || noticeSuppressed) continue
       if (!candidate || event.time > candidate.time) candidate = event
     }
-    for (const [key, time] of seen) {
-      if (seen.size <= MAX_TRACKED_EVENTS && now - time <= FRESH_EVENT_MS) break
+    for (const [key, event] of seen) {
+      if (seen.size <= MAX_TRACKED_EVENTS && now - event.time <= FRESH_EVENT_MS) break
       seen.delete(key)
     }
     if (candidate && enabled()) playEvent(candidate.key)
   }
 
-  async function prepareWithDeadline() {
+  async function withDeadline(result, milliseconds) {
     let timer
     try {
       return await Promise.race([
-        audio.prepare(),
-        new Promise((resolve) => { timer = setTimeout(() => resolve(false), 3_000) }),
+        result,
+        new Promise((resolve) => { timer = setTimeout(() => resolve(false), milliseconds) }),
       ])
     } finally {
       clearTimeout(timer)
@@ -222,22 +284,59 @@ export function createNotificationSoundSession({ uid, audio, isCurrent, isVisibl
   }
 
   function prepareFromInteraction(event) {
-    if (!event.isTrusted || event.repeat || !enabled() || preparing || audio.ready()) return
+    if (!event.isTrusted || event.repeat || preparing) return
+    const withNotifications = enabled() && !audio.ready()
+    if (!withNotifications && (!effectsEnabled() || audio.effectsReady())) return
     preparing = true
-    void prepareWithDeadline().finally(() => { preparing = false })
+    void withDeadline(withNotifications ? audio.prepare() : audio.prepareEffects(), 3_000).finally(() => { preparing = false })
   }
 
   async function preview() {
-    if (!live()) return false
-    return await prepareWithDeadline() && live() ? audio.play() : false
+    if (!live() || capture) return false
+    return await withDeadline(audio.prepare(), 3_000) && live() && !capture ? audio.play() : false
+  }
+
+  function playChatEffect(name) {
+    if (capture || !effectsEnabled()) return
+    void audio.playEffect(name)
+  }
+
+  function beginChatCapture() {
+    if (!live() || capture) return null
+    const ticket = { preparing: true }
+    capture = ticket
+    const stoppedPlayback = audio.stop()
+    const ready = (async () => {
+      const resumed = effectsEnabled() && await withDeadline(audio.prepareEffects(), 130)
+      if (capture !== ticket) return
+      const startCue = resumed && effectsEnabled()
+      if (startCue) await withDeadline(audio.playEffect('recordStart'), 200)
+      if (capture !== ticket) return
+      audio.stop()
+      if (startCue || stoppedPlayback) {
+        await new Promise((resolve) => setTimeout(resolve, audio.outputDrainMs?.() || 60))
+      }
+      ticket.preparing = false
+    })()
+    return {
+      ready,
+      release: (name) => {
+        if (capture !== ticket) return
+        if (ticket.preparing) audio.stop()
+        capture = null
+        if (name) playChatEffect(name)
+      },
+    }
   }
 
   return {
     observe,
     resetScope: (scope) => scopes.delete(scope),
     applyPreferences: (next) => {
+      const playedNotifications = enabled()
+      const playedEffects = effectsEnabled()
       preferences = next
-      if (!enabled()) audio.stop()
+      if ((playedNotifications && !enabled()) || (playedEffects && !effectsEnabled())) audio.stop()
     },
     setActiveChat: (id) => { activeChat = id },
     visibilityChanged: () => {
@@ -246,8 +345,11 @@ export function createNotificationSoundSession({ uid, audio, isCurrent, isVisibl
     },
     prepareFromInteraction,
     preview,
+    beginChatCapture,
+    playChatEffect,
     dispose: () => {
       disposed = true
+      capture = null
       scopes.clear()
       seen.clear()
       audio.dispose()

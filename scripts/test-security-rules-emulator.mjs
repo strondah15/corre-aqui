@@ -960,6 +960,24 @@ try {
   await assertFails(set(ref(outsiderDb, 'chats/order-chat/message-outsider'), message(OUTSIDER, 'Terceiro', chatTime + 2)))
   await assertFails(set(ref(clientDb, 'chats/order-chat/message-spoof'), message(WORKER, 'Profissional B', chatTime + 3)))
 
+  const voiceMessage = {
+    ...message(CLIENT, 'Cliente A', chatTime), tipo: 'audio', texto: '', duracao: 2,
+    anexo: { tipo: 'audio', url: 'data:audio/webm;base64,GkXfo0KChHdlYm0=', nome: 'audio.webm', mime: 'audio/webm', tamanho: 11, storage: 'database_mvp' },
+  }
+  const voicePath = 'chats/order-chat/voice-client'
+  await assertSucceeds(set(ref(clientDb, voicePath), voiceMessage))
+  assert.equal((await assertSucceeds(get(ref(workerDb, voicePath)))).val().anexo.url, voiceMessage.anexo.url)
+  await assertFails(get(ref(outsiderDb, voicePath)))
+  await assertFails(get(ref(anonymousDb, voicePath)))
+  await assertFails(set(ref(outsiderDb, 'chats/order-chat/voice-outsider'), { ...voiceMessage, userId: OUTSIDER }))
+  await assertFails(set(ref(workerDb, 'chats/order-chat/voice-spoof'), voiceMessage))
+  await assertFails(set(ref(clientDb, voicePath), { ...voiceMessage, duracao: 3 }))
+  for (const anexo of [
+    { ...voiceMessage.anexo, url: 'https://example.com/audio.webm' },
+    { ...voiceMessage.anexo, url: 'blob:https://example.com/audio-id' },
+    { ...voiceMessage.anexo, tamanho: 921601 },
+  ]) await assertFails(set(ref(clientDb, 'chats/order-chat/invalid-voice'), { ...voiceMessage, anexo }))
+
   const negotiationPath = 'pedidos/order-flow/atendimento/negociacao'
   const changePrice = (uid, command) => changeAttendanceNegotiation({ database: adminDatabase, uid, command })
   const offer = (proposalId, amountCents, overrides = {}) => ({
@@ -1023,6 +1041,11 @@ try {
   await assertFails(set(ref(outsiderDb, soundPreferencePath), true))
   await assertFails(get(ref(outsiderDb, soundPreferencePath)))
   assert.equal((await assertSucceeds(get(ref(workerDb, soundPreferencePath)))).val(), false)
+  const effectsPath = `users/${WORKER}/settings/ui/chatEffectsEnabled`
+  await assertSucceeds(set(ref(workerDb, effectsPath), false))
+  await assertFails(set(ref(outsiderDb, effectsPath), true))
+  await assertFails(get(ref(outsiderDb, effectsPath)))
+  assert.equal((await assertSucceeds(get(ref(workerDb, effectsPath)))).val(), false)
   assert.equal(attendanceEarning((await adminDatabase.ref('pedidos/order-flow').get()).val(), 'pedido').amountCents, winningOffer.amountCents)
   const amendment = offer('price_proposal_update_A', 15000, { expectedRevision: 2 })
   await changePrice(WORKER, amendment)
@@ -1045,6 +1068,14 @@ try {
     id: 'private-price', tipo: 'agendamento', status: 'agendado', clienteId: CLIENT, profissionalId: WORKER, data: '2026-12-10', hora: '09:00',
     privado: true, publico: false, valor: 'Sob orçamento', atendimento: { negociacao: { versao: 1, revisao: 0 } },
   })
+  const scheduledVoice = 'chats/private-price/voice-worker'
+  const mp4Message = {
+    ...voiceMessage, ...message(WORKER, 'Profissional B'), tipo: 'audio', duracao: 2,
+    anexo: { ...voiceMessage.anexo, mime: 'audio/mp4', url: 'data:audio/mp4;base64,AAAAEGZ0eXBNNEEgAAAAAA==', nome: 'audio.m4a', tamanho: 16 },
+  }
+  await assertSucceeds(set(ref(workerDb, scheduledVoice), mp4Message))
+  assert.equal((await assertSucceeds(get(ref(clientDb, scheduledVoice)))).val().anexo.mime, 'audio/mp4')
+  await assertFails(get(ref(outsiderDb, scheduledVoice)))
   const scheduleOffer = offer('price_proposal_private_A', 12500, { attendanceId: 'private-price', kind: 'privateRequest' })
   await assert.rejects(changePrice(WORKER, scheduleOffer), { code: 'negotiation_not_authorized' })
   await adminDatabase.ref('privateRequestResponses/private-price').set({
@@ -1179,6 +1210,7 @@ try {
     code: 'attendance_closed_for_negotiation',
   })
   await assertFails(set(ref(clientDb, 'chats/order-cancel/message-after-cancel'), message(CLIENT, 'Cliente A')))
+  await assertFails(set(ref(clientDb, 'chats/order-cancel/voice-after-cancel'), { ...voiceMessage, ...message(CLIENT, 'Cliente A'), tipo: 'audio', duracao: 2 }))
 
   const forgedNotification = {
     id: 'forged',

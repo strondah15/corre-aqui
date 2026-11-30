@@ -15,13 +15,16 @@ function fixture({ uid = 'person-a', clock, storage, locks } = {}) {
   let now = start
   let current = true
   let visible = true
-  const calls = { prepare: 0, play: 0, stop: 0, dispose: 0 }
+  const calls = { prepare: 0, play: 0, stop: 0, dispose: 0, effects: [] }
   const audio = {
     prepare: async () => { calls.prepare++; return true },
     play: () => { calls.play++; return true },
     stop: () => { calls.stop++ },
     dispose: () => { calls.dispose++ },
     ready: () => false,
+    effectsReady: () => false,
+    prepareEffects: async () => true,
+    playEffect: async (name) => { calls.effects.push(name); return true },
   }
   const session = createNotificationSoundSession({
     uid, audio, storage, locks, clock: clock ?? (() => now), isCurrent: () => current, isVisible: () => visible,
@@ -118,6 +121,56 @@ test('segundo plano e troca de conta descartam avisos interrompidos', () => {
   f.session.dispose()
   assert.equal(f.calls.play, 0)
   assert.equal(f.calls.dispose, 1)
+})
+
+test('chat aberto toca pelo histórico ao vivo, com deduplicação da notificação e filtros', () => {
+  const { session, calls, advance } = fixture()
+  const event = (id, time) => notice(id, time, { pedidoId: 'chat-1', toUid: 'person-a' })
+  session.setActiveChat('chat-1')
+  session.observe('notifications', [event('opening', start)])
+  session.observe('chat:chat-1', [event('history', start)], true)
+  assert.equal(calls.play, 0)
+  advance(2_100)
+  const incoming = event('one-event', start + 2_100)
+  session.observe('notifications', [incoming])
+  assert.equal(calls.play, 0)
+  session.observe('chat:chat-1', [incoming], true)
+  assert.equal(calls.play, 1)
+  session.setActiveChat('')
+  advance(2_100)
+  session.observe('notifications', [incoming])
+  assert.equal(calls.play, 1)
+  session.setActiveChat('chat-1')
+  session.applyPreferences(resolveNotificationSoundPreferences({ settings: { ui: { notificationPreferences: { messages: false } } } }))
+  session.observe('chat:chat-1', [event('muted', start + 4_200)], true)
+  assert.equal(calls.play, 1)
+})
+
+test('efeitos de conversa são independentes, e todos os avisos do app ficam em silêncio durante a captura', async () => {
+  const { session, calls, advance } = fixture()
+  session.observe('notifications', [])
+  const hold = session.beginChatCapture()
+  assert.equal(session.beginChatCapture(), null)
+  await hold.ready
+  assert.deepEqual(calls.effects, ['recordStart'])
+  session.playChatEffect('send')
+  assert.equal(await session.preview(), false)
+  advance(2_100)
+  const duringCapture = notice('during-capture', start + 2_100)
+  session.observe('notifications', [duringCapture])
+  assert.equal(calls.play, 0)
+  hold.release('recordEnd')
+  session.observe('notifications', [duringCapture])
+  assert.equal(calls.play, 0)
+  assert.deepEqual(calls.effects, ['recordStart', 'recordEnd'])
+  session.applyPreferences(resolveNotificationSoundPreferences({ settings: { ui: { chatEffectsEnabled: false } } }))
+  const muted = session.beginChatCapture()
+  await muted.ready
+  muted.release('recordCancel')
+  session.playChatEffect('send')
+  assert.deepEqual(calls.effects, ['recordStart', 'recordEnd'])
+  session.observe('notifications', [notice('notification-independent', start + 2_100)])
+  assert.equal(calls.play, 1)
 })
 
 test('pedidos novos respeitam a elegibilidade no momento em que chegam', () => {

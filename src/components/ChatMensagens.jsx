@@ -1,6 +1,6 @@
 'use client'
 
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { auth, database } from '@/lib/firebase'
 import { enviarPushParaUsuario } from '@/lib/pushSender'
 import { getCategoryById } from '@/constants/categories'
@@ -22,6 +22,10 @@ import { contabilizarAtendimentoFinalizado } from '@/lib/atendimentoRewards'
 import AttendanceProgress from '@/components/AttendanceProgress'
 import AttendanceNegotiation from '@/components/AttendanceNegotiation'
 import { attendancePricePresentation } from '@/lib/attendancePricing'
+import ChatAudioPlayer from '@/components/ChatAudioPlayer'
+import { ChatRecordingStatus, ChatVoiceMic, ChatVoiceReview, useChatVoiceRecorder, voiceErrorMessage } from '@/components/ChatVoiceComposer'
+import { useNotificationFeed } from '@/components/NotificationFeedProvider'
+import { CHAT_ATTACHMENT_MAX_BYTES, chatVoiceMime, chatVoiceSource, confirmChatVoiceWrite, formatChatVoiceTime, prepareChatVoiceFile } from '@/lib/chatVoice'
 
 const chatOpenTipSessionKeys = new Set()
 
@@ -47,12 +51,6 @@ function formatarHoraMensagem(v) {
     hour: '2-digit',
     minute: '2-digit',
   })
-}
-
-function formatarTempo(segundos) {
-  const min = String(Math.floor(Number(segundos || 0) / 60)).padStart(2, '0')
-  const sec = String(Number(segundos || 0) % 60).padStart(2, '0')
-  return `${min}:${sec}`
 }
 
 function safeName(v, fallback = 'Alguém') {
@@ -88,24 +86,24 @@ function formatarDataPedido(value) {
 
 function legacyStatusAtendimentoMeta(status) {
   const s = String(status || 'aberto').toLowerCase()
-  if (s === 'chegou' || s === 'em_local' || s === 'chegando') return { label: 'Chegando', tone: 'text-emerald-300 bg-emerald-500/10 border-emerald-400/25', step: 2 }
-  if (s === 'em_atendimento' || s === 'a_caminho' || s === 'em_deslocamento') return { label: 'A caminho', tone: 'text-emerald-300 bg-emerald-500/10 border-emerald-400/25', step: 2 }
-  if (s === 'concluido') return { label: 'Concluído', tone: 'text-blue-200 bg-blue-500/10 border-blue-400/25', step: 3 }
-  if (s === 'avaliado') return { label: 'Avaliado', tone: 'text-yellow-200 bg-yellow-400/10 border-yellow-300/25', step: 3 }
-  if (s === 'aceito' || s === 'aguardando_inicio') return { label: 'Aguardando início', tone: 'text-yellow-200 bg-yellow-400/10 border-yellow-300/25', step: 0 }
-  return { label: 'Aberto', tone: 'text-slate-300 bg-white/5 border-white/10', step: 0 }
+  if (s === 'chegou' || s === 'em_local' || s === 'chegando') return { label: 'Chegando', tone: 'text-emerald-700 bg-emerald-500/10 border-emerald-400/25', step: 2 }
+  if (s === 'em_atendimento' || s === 'a_caminho' || s === 'em_deslocamento') return { label: 'A caminho', tone: 'text-emerald-700 bg-emerald-500/10 border-emerald-400/25', step: 2 }
+  if (s === 'concluido') return { label: 'Concluído', tone: 'text-blue-800 bg-blue-500/10 border-blue-400/25', step: 3 }
+  if (s === 'avaliado') return { label: 'Avaliado', tone: 'text-amber-800 bg-yellow-400/10 border-yellow-300/25', step: 3 }
+  if (s === 'aceito' || s === 'aguardando_inicio') return { label: 'Aguardando início', tone: 'text-amber-800 bg-yellow-400/10 border-yellow-300/25', step: 0 }
+  return { label: 'Aberto', tone: 'text-slate-700 bg-slate-100 border-slate-200', step: 0 }
 }
 
 function statusAtendimentoMeta(status) {
   const s = normalizeAtendimentoStatus(status)
-  if (s === ATENDIMENTO_STATUS.CHEGOU) return { label: 'Chegou ao local', tone: 'text-emerald-300 bg-emerald-500/10 border-emerald-400/25', step: 2 }
-  if (s === ATENDIMENTO_STATUS.EM_ANDAMENTO) return { label: 'Combinando', tone: 'text-cyan-300 bg-cyan-500/10 border-cyan-400/25', step: 1 }
-  if (s === ATENDIMENTO_STATUS.A_CAMINHO) return { label: 'A caminho', tone: 'text-emerald-300 bg-emerald-500/10 border-emerald-400/25', step: 2 }
-  if (s === ATENDIMENTO_STATUS.AGUARDANDO_CONFIRMACAO) return { label: 'Confirmação pendente', tone: 'text-yellow-200 bg-yellow-400/10 border-yellow-300/25', step: 3 }
-  if (s === ATENDIMENTO_STATUS.FINALIZADO) return { label: 'Finalizado', tone: 'text-blue-200 bg-blue-500/10 border-blue-400/25', step: 3 }
-  if (s === 'agendado') return { label: 'Agendado', tone: 'text-yellow-200 bg-yellow-400/10 border-yellow-300/25', step: 0 }
-  if (s === ATENDIMENTO_STATUS.ACEITO) return { label: 'Aceito', tone: 'text-yellow-200 bg-yellow-400/10 border-yellow-300/25', step: 0 }
-  if (s === ATENDIMENTO_STATUS.CANCELADO) return { label: 'Cancelado', tone: 'text-rose-200 bg-rose-500/10 border-rose-400/25', step: 0 }
+  if (s === ATENDIMENTO_STATUS.CHEGOU) return { label: 'Chegou ao local', tone: 'text-emerald-700 bg-emerald-500/10 border-emerald-400/25', step: 2 }
+  if (s === ATENDIMENTO_STATUS.EM_ANDAMENTO) return { label: 'Combinando', tone: 'text-blue-800 bg-cyan-500/10 border-cyan-400/25', step: 1 }
+  if (s === ATENDIMENTO_STATUS.A_CAMINHO) return { label: 'A caminho', tone: 'text-emerald-700 bg-emerald-500/10 border-emerald-400/25', step: 2 }
+  if (s === ATENDIMENTO_STATUS.AGUARDANDO_CONFIRMACAO) return { label: 'Confirmação pendente', tone: 'text-amber-800 bg-yellow-400/10 border-yellow-300/25', step: 3 }
+  if (s === ATENDIMENTO_STATUS.FINALIZADO) return { label: 'Finalizado', tone: 'text-blue-800 bg-blue-500/10 border-blue-400/25', step: 3 }
+  if (s === 'agendado') return { label: 'Agendado', tone: 'text-amber-800 bg-yellow-400/10 border-yellow-300/25', step: 0 }
+  if (s === ATENDIMENTO_STATUS.ACEITO) return { label: 'Aceito', tone: 'text-amber-800 bg-yellow-400/10 border-yellow-300/25', step: 0 }
+  if (s === ATENDIMENTO_STATUS.CANCELADO) return { label: 'Cancelado', tone: 'text-rose-800 bg-rose-500/10 border-rose-400/25', step: 0 }
   return legacyStatusAtendimentoMeta(s)
 }
 
@@ -129,13 +127,12 @@ const SUGESTOES_TRABALHADOR = [
 ]
 
 const LIMITE_TEXTO = 700
-const LIMITE_FALLBACK_DATABASE_BYTES = 900 * 1024
-const MIME_ANEXOS_CHAT = new Set(['image/jpeg', 'image/png', 'image/webp', 'audio/webm', 'audio/mp4'])
-const ACCEPT_ANEXOS = 'image/jpeg,image/png,image/webp,audio/webm,audio/mp4'
+const MIME_IMAGENS_CHAT = new Set(['image/jpeg', 'image/png', 'image/webp'])
+const ACCEPT_ANEXOS = 'image/jpeg,image/png,image/webp,audio/webm,audio/mp4,audio/x-m4a,.m4a,.webm'
 
 function normalizarMimeAnexoChat(value) {
   const mime = String(value || '').split(';')[0].trim().toLowerCase()
-  return MIME_ANEXOS_CHAT.has(mime) ? mime : ''
+  return MIME_IMAGENS_CHAT.has(mime) ? mime : chatVoiceMime(mime)
 }
 
 function formatarDiaMensagem(ms) {
@@ -238,23 +235,6 @@ function IconBell(props) {
   )
 }
 
-function IconMic(props) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
-      <path d="M12 14.5a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v5.5a3 3 0 0 0 3 3Z" stroke="currentColor" strokeWidth="2" />
-      <path d="M5.8 11.5a6.2 6.2 0 0 0 12.4 0M12 17.7V21M8.8 21h6.4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-    </svg>
-  )
-}
-
-function IconStop(props) {
-  return (
-    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" {...props}>
-      <rect x="7" y="7" width="10" height="10" rx="2" />
-    </svg>
-  )
-}
-
 function IconCheck(props) {
   return (
     <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
@@ -330,8 +310,14 @@ function limparNomeArquivo(nome) {
     .slice(0, 80)
 }
 
+function mimeDoArquivoChat(file) {
+  if (file?.type && file.type !== 'application/octet-stream') return normalizarMimeAnexoChat(file.type)
+  const name = String(file?.name || '').toLowerCase()
+  return name.endsWith('.m4a') ? 'audio/mp4' : name.endsWith('.webm') ? 'audio/webm' : ''
+}
+
 function tipoAnexoPorArquivo(file, fallback = 'arquivo') {
-  const mime = normalizarMimeAnexoChat(file?.type)
+  const mime = mimeDoArquivoChat(file)
   if (mime.startsWith('image/')) return 'imagem'
   if (mime.startsWith('audio/')) return 'audio'
   return fallback
@@ -341,7 +327,7 @@ function previewAnexo(anexo, duracao = 0) {
   if (!anexo) return ''
   if (anexo.tipo === 'imagem') return '📷 Imagem'
   if (anexo.tipo === 'video') return '🎥 Vídeo'
-  if (anexo.tipo === 'audio') return `🎤 Áudio${duracao ? ` de ${formatarTempo(duracao)}` : ''}`
+  if (anexo.tipo === 'audio') return `🎤 Áudio${duracao ? ` de ${formatChatVoiceTime(duracao)}` : ''}`
   return `📎 ${anexo.nome || 'Arquivo'}`
 }
 
@@ -354,45 +340,38 @@ function fileToDataUrl(file) {
   })
 }
 
-function MensagemAnexo({ anexo, audioLegacy, duracao }) {
-  const item = anexo || (audioLegacy ? { tipo: 'audio', url: audioLegacy, mime: 'audio/webm', nome: 'Áudio' } : null)
+const MensagemAnexo = memo(function MensagemAnexo({ anexo, audioLegacy, duracao, hora, minha }) {
+  const item = anexo?.url ? anexo : audioLegacy ? { tipo: 'audio', url: audioLegacy } : anexo
+  const url = item?.url
+  const isAudio = item?.tipo === 'audio'
+  const audioSource = useMemo(() => isAudio ? chatVoiceSource(url) || chatVoiceSource(audioLegacy) : null, [audioLegacy, isAudio, url])
   if (!item) return null
-  if (!item?.url || !isUrlAnexoChatSeguro(item.url, item.tipo)) {
+  if (audioSource) return <ChatAudioPlayer source={audioSource} seconds={duracao} sentAt={hora} sent={minha} />
+  if (!url || isAudio || !isUrlAnexoChatSeguro(url, item.tipo)) {
     return (
-      <div className="mt-2 rounded-xl border border-white/10 bg-black/15 px-3 py-2 text-[11px] font-bold text-white/65">
-        Anexo antigo indisponível
+      <div className="mt-2 rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-[11px] font-bold text-slate-700">
+        Anexo antigo indisponível{hora && isAudio ? ` · ${hora}` : ''}
       </div>
     )
   }
 
   if (item.tipo === 'imagem') {
     return (
-      <a href={item.url} target="_blank" rel="noopener noreferrer" className="mt-2 block overflow-hidden rounded-2xl bg-black/20">
+      <a href={item.url} target="_blank" rel="noopener noreferrer" className="mt-2 block overflow-hidden rounded-2xl bg-slate-100">
         <div
-          className="aspect-[4/3] w-full bg-slate-900 bg-cover bg-center"
+          className="aspect-[4/3] w-full bg-slate-100 bg-cover bg-center"
           style={{ backgroundImage: `url(${JSON.stringify(item.url)})` }}
           aria-label={item.nome || 'Imagem enviada'}
         />
-        <div className="px-3 py-2 text-[11px] font-bold text-white/75">
+        <div className="px-3 py-2 text-[11px] font-bold text-slate-700">
           {item.nome || 'Imagem'} {item.tamanho ? `· ${formatarTamanho(item.tamanho)}` : ''}
         </div>
       </a>
     )
   }
 
-  if (item.tipo === 'audio') {
-    return (
-      <div className="mt-2 rounded-2xl bg-black/20 p-2">
-        <audio controls className="w-full" src={item.url} />
-        {duracao ? (
-          <div className="mt-1 text-[11px] text-white/70">Áudio · {formatarTempo(duracao)}</div>
-        ) : null}
-      </div>
-    )
-  }
-
   return null
-}
+})
 
 export default function ChatMensagens({
   pedidoId,
@@ -412,8 +391,8 @@ export default function ChatMensagens({
   const [enviando, setEnviando] = useState(false)
   const [anexando, setAnexando] = useState(false)
   const [anexoSelecionado, setAnexoSelecionado] = useState(null)
-  const [gravando, setGravando] = useState(false)
-  const [tempo, setTempo] = useState(0)
+  const [voiceSendError, setVoiceSendError] = useState('')
+  const { beginChatCapture, observeChatMessages, playChatEffect } = useNotificationFeed(meuId)
   const [chamandoAtencao, setChamandoAtencao] = useState(false)
   const [fechado, setFechado] = useState(false)
   const pedido = serviceRecord
@@ -439,11 +418,7 @@ export default function ChatMensagens({
     keyboardOpen: false,
   })
 
-  const mediaRef = useRef(null)
-  const mediaStreamRef = useRef(null)
-  const pararQuandoIniciarRef = useRef(false)
-  const chunksRef = useRef([])
-  const timerRef = useRef(null)
+  const voiceAttemptRef = useRef(null)
   const chatRef = useRef(null)
   const initialScrollDoneRef = useRef(false)
   const shouldStickToBottomRef = useRef(true)
@@ -555,15 +530,21 @@ export default function ChatMensagens({
   }, [conversationContextKind, meuId, pedido, pedidoId])
 
   useEffect(() => {
-    if (!pedidoId) return
+    if (!pedidoId || !meuId) return
+    let active = true
     let chats = {}
     let legacyMessages = {}
+    let chatsReady = false
+    let legacyReady = false
 
     const publish = () => {
+      if (!active || auth.currentUser?.uid !== meuId) return
       const lista = normalizeAndMergeChatMessages(chats, legacyMessages, 80)
       setMensagens(lista)
+      if (chatsReady && legacyReady) observeChatMessages(meuId, pedidoId, outroId, lista)
 
       requestAnimationFrame(() => {
+        if (!active) return
         try {
           const ultima = lista[lista.length - 1]
           const ultimaFoiMinha = String(ultima?.userId || '') === String(meuId || '')
@@ -581,10 +562,12 @@ export default function ChatMensagens({
     const offChats = onValue(
       query(ref(database, `chats/${pedidoId}`), limitToLast(80)),
       (snap) => {
+        chatsReady = true
         chats = snap.val() || {}
         publish()
       },
       () => {
+        chatsReady = true
         chats = {}
         publish()
       },
@@ -592,20 +575,24 @@ export default function ChatMensagens({
     const offLegacy = onValue(
       query(ref(database, `mensagens/${pedidoId}`), limitToLast(80)),
       (snap) => {
+        legacyReady = true
         legacyMessages = snap.val() || {}
         publish()
       },
       () => {
+        legacyReady = true
         legacyMessages = {}
         publish()
       },
     )
 
     return () => {
+      active = false
       offChats()
       offLegacy()
+      observeChatMessages(meuId, pedidoId, outroId, null)
     }
-  }, [meuId, pedidoId])
+  }, [meuId, observeChatMessages, outroId, pedidoId])
 
   useEffect(() => {
     if (!pedido?.id || !meuId) return
@@ -708,11 +695,7 @@ export default function ChatMensagens({
 
   useEffect(() => {
     return () => {
-      if (timerRef.current) clearInterval(timerRef.current)
       if (agradecimentoTimerRef.current) clearTimeout(agradecimentoTimerRef.current)
-      try {
-        mediaStreamRef.current?.getTracks?.().forEach((track) => track.stop())
-      } catch {}
     }
   }, [])
 
@@ -721,21 +704,6 @@ export default function ChatMensagens({
       if (anexoSelecionado?.previewUrl) URL.revokeObjectURL(anexoSelecionado.previewUrl)
     }
   }, [anexoSelecionado?.previewUrl])
-
-  function iniciarTimer() {
-    setTempo(0)
-    if (timerRef.current) clearInterval(timerRef.current)
-    timerRef.current = setInterval(() => {
-      setTempo((t) => t + 1)
-    }, 1000)
-  }
-
-  function pararTimer() {
-    if (timerRef.current) {
-      clearInterval(timerRef.current)
-      timerRef.current = null
-    }
-  }
 
   function limparAnexoSelecionado() {
     if (anexoSelecionado?.previewUrl) URL.revokeObjectURL(anexoSelecionado.previewUrl)
@@ -747,16 +715,16 @@ export default function ChatMensagens({
     event.target.value = ''
     if (!file) return
 
-    if (file.size > LIMITE_FALLBACK_DATABASE_BYTES) {
+    if (file.size > CHAT_ATTACHMENT_MAX_BYTES) {
       onToast?.({
         type: 'error',
         title: 'Arquivo grande demais',
-        message: `No MVP, envie anexos leves de ate ${formatarTamanho(LIMITE_FALLBACK_DATABASE_BYTES)}.`,
+        message: `Envie anexos de até ${formatarTamanho(CHAT_ATTACHMENT_MAX_BYTES)}.`,
       })
       return
     }
 
-    const mime = normalizarMimeAnexoChat(file.type)
+    const mime = mimeDoArquivoChat(file)
     const tipoDetectado = tipoAnexoPorArquivo(file)
     const tipo = tipoForcado || tipoDetectado
     if (!mime || (tipo !== 'imagem' && tipo !== 'audio') || tipo !== tipoDetectado) {
@@ -782,11 +750,11 @@ export default function ChatMensagens({
 
   async function subirArquivoChat(file, tipoForcado = '') {
     if (!file || !pedidoId || !meuId) return null
-    if (file.size > LIMITE_FALLBACK_DATABASE_BYTES) {
+    if (!file.size || file.size > CHAT_ATTACHMENT_MAX_BYTES) {
       throw new Error('arquivo_grande')
     }
 
-    const mime = normalizarMimeAnexoChat(file.type)
+    const mime = mimeDoArquivoChat(file)
     const tipoDetectado = tipoAnexoPorArquivo(file)
     const tipo = tipoForcado || tipoDetectado
     if (!mime || (tipo !== 'imagem' && tipo !== 'audio') || tipo !== tipoDetectado) {
@@ -794,7 +762,9 @@ export default function ChatMensagens({
     }
     const agora = Date.now()
     const nomeSeguro = limparNomeArquivo(file.name || `${tipo}-${agora}`)
-    const url = await fileToDataUrl(file)
+    const safeFile = tipo === 'audio' ? await prepareChatVoiceFile(file, mime) : file
+    if (!safeFile) throw new Error('tipo_arquivo_invalido')
+    const url = await fileToDataUrl(safeFile)
     if (!isUrlAnexoChatSeguro(url, tipo)) throw new Error('url_anexo_invalida')
 
     return {
@@ -807,9 +777,10 @@ export default function ChatMensagens({
     }
   }
 
-  async function registrarMensagem({ texto: textoMsg = '', anexo = null, duracao = 0, skipNotification = false }) {
+  async function registrarMensagem({ texto: textoMsg = '', anexo = null, duracao = 0, skipNotification = false, voiceMessageId = '' }) {
     const expectedUid = String(meuId || '')
-    if (chatSomenteLeitura || !pedidoId || !expectedUid || auth.currentUser?.uid !== expectedUid) return false
+    const account = auth.currentUser
+    if (chatSomenteLeitura || !pedidoId || !expectedUid || account?.uid !== expectedUid) return false
 
     const agora = Date.now()
     const textoSeguro = String(textoMsg || '').slice(0, LIMITE_TEXTO)
@@ -828,10 +799,21 @@ export default function ChatMensagens({
     }
 
     if (auth.currentUser?.uid !== expectedUid) return false
-    const messageRef = await push(ref(database, `chats/${pedidoId}`), payload)
-    const messageId = messageRef.key || `message_${agora}`
-    if (auth.currentUser?.uid !== expectedUid) return messageId
+    let messageId = voiceMessageId
+    if (voiceMessageId) {
+      const messageRef = ref(database, `chats/${pedidoId}/${voiceMessageId}`)
+      const confirmed = await confirmChatVoiceWrite({
+        payload, isCurrent: () => auth.currentUser === account,
+        write: (message) => set(messageRef, message), read: async () => (await get(messageRef)).val(),
+      })
+      if (!confirmed) return false
+    } else {
+      const messageRef = await push(ref(database, `chats/${pedidoId}`), payload)
+      messageId = messageRef.key || `message_${agora}`
+    }
+    if (auth.currentUser !== account) return messageId
     scheduleConversationActivity({ conversationId: pedidoId, messageId, authUid: expectedUid })
+    if (!skipNotification) playChatEffect(expectedUid, 'send')
 
     if (outroId) {
       if (skipNotification) return messageId
@@ -842,7 +824,7 @@ export default function ChatMensagens({
         toUid: outroId,
         state: 'enviada',
       })
-      if (auth.currentUser?.uid === expectedUid) await enviarPushParaUsuario(outroId, {
+      if (auth.currentUser === account) void enviarPushParaUsuario(outroId, {
         type: 'nova_mensagem',
         pedidoId,
         conversaId: pedidoId,
@@ -858,104 +840,49 @@ export default function ChatMensagens({
     return messageId
   }
 
-  async function iniciarGravacao() {
-    if (!pedidoId || gravando || anexando || mediaRef.current) return
+  async function enviarAudioGravado() {
+    const instance = voiceRecorder.current
+    const draft = instance?.getState().draft
+    const account = auth.currentUser
+    if (!draft || chatSomenteLeitura || !pedidoId || !meuId || account?.uid !== meuId || sendActionLockRef.current) return
 
+    sendActionLockRef.current = true
+    setAnexando(true)
+    setVoiceSendError('')
     try {
-      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-        onToast?.({
-          type: 'error',
-          title: 'Áudio indisponível',
-          message: 'Este navegador não liberou gravação de áudio aqui.',
-        })
-        return
+      if (voiceAttemptRef.current?.draft !== draft) {
+        voiceAttemptRef.current = { draft, id: push(ref(database, `chats/${pedidoId}`)).key }
       }
-
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      const mimeType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((type) =>
-        typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported?.(type)
-      )
-      const mediaRecorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
-
-      mediaRef.current = mediaRecorder
-      mediaStreamRef.current = stream
-      chunksRef.current = []
-
-      mediaRecorder.ondataavailable = (e) => {
-        if (e.data?.size > 0) chunksRef.current.push(e.data)
-      }
-
-      mediaRecorder.start()
-      setGravando(true)
-      iniciarTimer()
-
-      if (pararQuandoIniciarRef.current) {
-        setTimeout(() => pararGravacao(), 120)
+      const attempt = voiceAttemptRef.current
+      if (!attempt.id) throw new Error('voice_message_id_unavailable')
+      const extension = draft.blob.type === 'audio/mp4' ? 'm4a' : 'webm'
+      const file = new File([draft.blob], `audio.${extension}`, { type: draft.blob.type })
+      const anexo = await subirArquivoChat(file, 'audio')
+      if (auth.currentUser !== account || voiceRecorder.current !== instance || instance.getState().draft !== draft) return
+      const sent = await registrarMensagem({ anexo, duracao: draft.duration, voiceMessageId: attempt.id })
+      if (sent && voiceRecorder.current === instance) {
+        voiceAttemptRef.current = null
+        instance.cancel()
       }
     } catch (error) {
-      debugChatWarning('Erro ao iniciar gravação:', error)
-      onToast?.({ type: 'error', title: 'Microfone indisponível', message: 'Não foi possível acessar o microfone.' })
-    }
-  }
-
-  function solicitarParadaGravacao() {
-    if (mediaRef.current && mediaRef.current.state !== 'inactive') {
-      pararGravacao()
-      return
-    }
-
-    pararQuandoIniciarRef.current = true
-  }
-
-  function pararGravacao() {
-    if (!mediaRef.current || mediaRef.current.state === 'inactive') return
-
-    const duracaoAtual = Math.max(tempo, 1)
-    pararTimer()
-
-    mediaRef.current.onstop = async () => {
-      try {
-        setAnexando(true)
-        const mime = normalizarMimeAnexoChat(mediaRef.current?.mimeType) || 'audio/webm'
-        const blob = new Blob(chunksRef.current, { type: mime })
-
-        if (!blob.size) {
-          setGravando(false)
-          return
-        }
-
-        const extensao = mime.includes('mp4') ? 'm4a' : 'webm'
-        const file = new File([blob], `audio-${Date.now()}.${extensao}`, { type: mime })
-        const anexo = await subirArquivoChat(file, 'audio')
-        await registrarMensagem({ anexo, duracao: duracaoAtual })
-      } catch (error) {
-        debugChatWarning('Erro ao salvar áudio:', error)
-        onToast?.({
-          type: 'error',
-          title: 'Falha no audio',
-          message: 'O envio de audio ainda nao esta estavel no MVP.',
-        })
-      } finally {
-        try {
-          mediaStreamRef.current?.getTracks?.().forEach((track) => track.stop())
-        } catch {}
-        mediaRef.current = null
-        mediaStreamRef.current = null
-        pararQuandoIniciarRef.current = false
-        chunksRef.current = []
-        setAnexando(false)
-        setGravando(false)
-        setTempo(0)
+      if (auth.currentUser === account && voiceRecorder.current === instance) {
+        const denied = String(error?.code || '').toLowerCase().includes('permission')
+        setVoiceSendError(denied ? 'A conversa não aceitou o envio. Confira se ela continua ativa.'
+          : error?.message === 'tipo_arquivo_invalido' ? 'Não foi possível ler esta gravação. Exclua o rascunho e grave novamente.'
+            : 'Não foi possível enviar. Seu áudio está pronto para tentar novamente.')
       }
+    } finally {
+      sendActionLockRef.current = false
+      setAnexando(false)
     }
-
-    mediaRef.current.stop()
   }
 
   const enviar = async (textoDireto = '') => {
     const t = String(textoDireto || texto).trim()
     const arquivo = anexoSelecionado?.file
-    if (chatSomenteLeitura || (!t && !arquivo) || !pedidoId || enviando || gravando || anexando || sendActionLockRef.current) return
+    const voiceState = voiceRecorder.current?.getState()
+    if (chatSomenteLeitura || (!t && !arquivo) || !pedidoId || enviando || anexando || sendActionLockRef.current
+      || (voiceState && voiceState.phase !== 'idle')) return
     sendActionLockRef.current = true
 
     try {
@@ -973,12 +900,13 @@ export default function ChatMensagens({
     } catch (error) {
       debugChatWarning('Erro ao enviar mensagem:', error)
       const grande = error?.message === 'arquivo_grande'
+      const invalido = error?.message === 'tipo_arquivo_invalido'
       onToast?.({
         type: 'error',
         title: grande ? 'Arquivo grande demais' : 'Falha ao enviar',
         message: grande
-          ? `No MVP, envie anexos leves de ate ${formatarTamanho(LIMITE_FALLBACK_DATABASE_BYTES)}.`
-          : 'Tente novamente em instantes.',
+          ? `Envie anexos de até ${formatarTamanho(CHAT_ATTACHMENT_MAX_BYTES)}.`
+          : invalido ? 'Anexe um arquivo de áudio WEBM ou M4A válido.' : 'Tente novamente em instantes.',
       })
     } finally {
       sendActionLockRef.current = false
@@ -1450,6 +1378,7 @@ export default function ChatMensagens({
     }
     if (closeNavigationLockRef.current) return
     closeNavigationLockRef.current = true
+    voiceRecorder.current?.dispose()
     try {
       onClose?.()
     } catch {}
@@ -1478,16 +1407,14 @@ export default function ChatMensagens({
     setAgradecimentoAvaliacao(false)
   }, [initialDetailsOpen, pedidoId])
 
-  if (fechado) return null
-
   const outroFoto = outroUser?.fotoURL || outroUser?.photoURL || ''
   const outroInicial = safeName(outroNome, 'C').slice(0, 1).toUpperCase()
   const outroOnline = outroUser?.online === true
   const outroLastSeen = outroUser?.lastSeen || outroUser?.presence?.lastSeen || outroUser?.presence?.updatedAt || 0
   const outroStatusLabel = outroOnline ? 'Online' : formatarUltimaPresenca(outroLastSeen)
-  const outroStatusClass = outroOnline ? 'text-emerald-400' : 'text-slate-400'
+  const outroStatusClass = outroOnline ? 'text-emerald-700' : 'text-slate-600'
   const outroDotClass = outroOnline
-    ? 'bg-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.85)]'
+    ? 'bg-emerald-600'
     : 'bg-slate-500 shadow-none'
   const atendimento = pedido || serviceRecord || null
   const avaliacaoEfetiva = pedido?.avaliacao || serviceRecord?.avaliacao || null
@@ -1502,6 +1429,12 @@ export default function ChatMensagens({
   const souTrabalhadorAtendimento = String(atendimento?.aceite?.id || '') === String(meuId || '')
   const souParticipanteAtendimento = souClienteAtendimento || souTrabalhadorAtendimento
   const chatSomenteLeitura = Boolean(atendimento && pedidoStatus === ATENDIMENTO_STATUS.CANCELADO)
+  const { recorder: voiceRecorder, capture } = useChatVoiceRecorder({
+    uid: meuId, chatId: pedidoId, allowed: !fechado && !chatSomenteLeitura, beginChatCapture,
+  })
+  const voiceBusy = capture.phase !== 'idle'
+  const voiceError = (capture.phase === 'review' ? voiceSendError : '') || voiceErrorMessage[capture.error]
+  if (fechado) return null
   const podeCancelarAtendimento = Boolean(
     atendimento
     && souParticipanteAtendimento
@@ -1560,8 +1493,8 @@ export default function ChatMensagens({
   const tempoRelacionada = atendimento?.tempoEstimado || atendimento?.duracaoEstimada || ''
   const keyboardOpen = visualViewportState.keyboardOpen
   const containerClass = modoPagina
-    ? 'fixed left-1/2 top-0 z-[100000] flex h-[100svh] min-h-0 w-full max-w-[900px] -translate-x-1/2 flex-col overflow-hidden border-x border-white/[0.06] bg-[#030b15] text-white shadow-[0_0_90px_rgba(0,0,0,0.42)] supports-[height:100dvh]:h-[100dvh]'
-    : 'relative z-[9999] flex h-[min(92dvh,820px)] max-h-[calc(100dvh-0.75rem)] w-full max-w-[440px] flex-col overflow-hidden rounded-[24px] border border-emerald-400/15 bg-[#030b15] text-white shadow-[0_30px_100px_rgba(0,0,0,0.6)] sm:max-w-[560px] sm:rounded-[28px]'
+    ? 'fixed left-1/2 top-0 z-[100000] flex h-[100svh] min-h-0 w-full max-w-[900px] -translate-x-1/2 flex-col overflow-hidden border-x border-slate-200 bg-[#f3f6fc] text-slate-950 supports-[height:100dvh]:h-[100dvh]'
+    : 'relative z-[9999] flex h-[min(92dvh,820px)] max-h-[calc(100dvh-0.75rem)] w-full max-w-[440px] flex-col overflow-hidden rounded-[24px] border border-slate-200 bg-[#f3f6fc] text-slate-950 shadow-xl sm:max-w-[560px] sm:rounded-[28px]'
   const containerStyle = visualViewportState.height
     ? modoPagina
       ? { height: visualViewportState.height, top: visualViewportState.offsetTop }
@@ -1569,7 +1502,7 @@ export default function ChatMensagens({
     : undefined
   const nomeServicoCurto = pedidoTituloChat.length > 46 ? `${pedidoTituloChat.slice(0, 46).trim()}...` : pedidoTituloChat
   const acionarEtapaAtendimento = (action) => {
-    if (!action || etapaProcessando || enviando || anexando || gravando || attendanceActionLockRef.current || sendActionLockRef.current) return
+    if (!action || etapaProcessando || enviando || anexando || voiceBusy || attendanceActionLockRef.current || sendActionLockRef.current) return
     if (action.id === 'rate') {
       setAvaliacaoNota(5)
       setAvaliacaoComentario('')
@@ -1589,18 +1522,18 @@ export default function ChatMensagens({
       data-tutorial="chat"
       data-keyboard-open={keyboardOpen ? 'true' : 'false'}
     >
-      <div className="shrink-0 border-b border-white/[0.06] bg-[radial-gradient(circle_at_top_left,rgba(14,165,233,0.18),transparent_38%),linear-gradient(180deg,#071625,#030b15)] px-3 pb-2 pt-[max(0.4rem,env(safe-area-inset-top))] sm:px-5 sm:pb-3 sm:pt-[max(0.75rem,env(safe-area-inset-top))]">
+      <div className="shrink-0 border-b border-slate-200 bg-white px-3 pb-2 pt-[max(0.4rem,env(safe-area-inset-top))] sm:px-5 sm:pb-3 sm:pt-[max(0.75rem,env(safe-area-inset-top))]">
         <div className="flex h-12 items-center gap-2 sm:h-16 sm:gap-3">
           <button
             type="button"
             onClick={fecharChat}
             aria-label={modoPagina ? 'Voltar' : 'Fechar conversa'}
-            className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-slate-200 transition hover:bg-white/[0.08] active:scale-95 sm:h-11 sm:w-11"
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-slate-700 transition hover:bg-slate-100 active:scale-95 sm:h-11 sm:w-11"
           >
             {modoPagina ? <IconBack className="h-5 w-5 sm:h-6 sm:w-6" /> : <IconClose className="h-4 w-4 sm:h-5 sm:w-5" />}
           </button>
 
-          <div className="relative h-10 w-10 shrink-0 overflow-visible rounded-full border border-cyan-300/30 bg-gradient-to-br from-blue-500 to-emerald-400 shadow-[0_10px_24px_rgba(14,165,233,0.22)] sm:h-12 sm:w-12">
+          <div className="relative h-10 w-10 shrink-0 overflow-visible rounded-full border border-cyan-300/30 bg-gradient-to-br from-blue-700 to-violet-600 sm:h-12 sm:w-12">
             {outroFoto ? (
               <div
                 className="h-full w-full overflow-hidden rounded-full bg-cover bg-center"
@@ -1610,22 +1543,22 @@ export default function ChatMensagens({
             ) : (
               <div className="grid h-full w-full place-items-center text-sm font-black text-white sm:text-lg">{outroInicial}</div>
             )}
-            <span className={`absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-[#061322] sm:h-3.5 sm:w-3.5 ${outroDotClass}`} />
+            <span className={`absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-white sm:h-3.5 sm:w-3.5 ${outroDotClass}`} />
           </div>
           <div className="min-w-0 flex-1 leading-tight">
-            <div className="truncate text-[17px] font-black tracking-tight text-white sm:text-xl">{outroNome}</div>
+            <div className="truncate text-[17px] font-black tracking-tight text-slate-950 sm:text-xl">{outroNome}</div>
             <div className="hidden">
-              <span>Você: <b className="text-slate-200">{nomeMeu}</b></span>
+              <span>Você: <b className="text-slate-700">{nomeMeu}</b></span>
               <span className="h-1 w-1 rounded-full bg-slate-600" />
-              <span>Outro: <b className="text-slate-200">{outroNome}</b></span>
+              <span>Outro: <b className="text-slate-700">{outroNome}</b></span>
             </div>
             <div className={`mt-0.5 flex items-center gap-1 text-[11px] font-bold sm:text-xs ${outroStatusClass}`}>
               <span className={`h-2 w-2 rounded-full ${outroDotClass}`} />
               {outroStatusLabel}
             </div>
             {(notaRelacionada || distanciaLabel || tempoRelacionada) ? (
-              <div className="mt-1 flex min-w-0 items-center gap-2 overflow-hidden text-[9px] font-bold text-slate-400 sm:text-[11px]">
-                {notaRelacionada ? <span className="text-yellow-300">★ {notaRelacionada}</span> : null}
+              <div className="mt-1 flex min-w-0 items-center gap-2 overflow-hidden text-[9px] font-bold text-slate-600 sm:text-[11px]">
+                {notaRelacionada ? <span className="text-amber-700">★ {notaRelacionada}</span> : null}
                 {distanciaLabel ? <span>⌖ {distanciaLabel}</span> : null}
                 {tempoRelacionada ? <span>◷ {tempoRelacionada}</span> : null}
               </div>
@@ -1633,21 +1566,21 @@ export default function ChatMensagens({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-            <div className="hidden rounded-full border border-white/10 bg-white/[0.06] px-2 py-0.5 text-[10px] font-black text-slate-200 sm:px-3 sm:py-1.5 sm:text-xs">
+            <div className="hidden rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-black text-slate-700 sm:px-3 sm:py-1.5 sm:text-xs">
               {mensagens.length} msg
             </div>
             <button
               type="button"
               onClick={fecharChat}
               aria-label={modoPagina ? 'Voltar' : 'Fechar conversa'}
-              className="hidden h-8 w-8 place-items-center rounded-xl border border-white/10 bg-white/[0.06] text-base font-black text-white transition hover:bg-white/[0.12] active:scale-95 sm:h-10 sm:w-10 sm:rounded-2xl sm:text-xl"
+              className="hidden h-8 w-8 place-items-center rounded-xl border border-slate-200 bg-slate-50 text-base font-black text-white transition hover:bg-slate-100 active:scale-95 sm:h-10 sm:w-10 sm:rounded-2xl sm:text-xl"
             >
               {modoPagina ? '←' : '×'}
             </button>
             {telefoneHref ? (
               <a
                 href={telefoneHref}
-                className="grid h-9 w-9 place-items-center rounded-full border border-yellow-300/50 bg-blue-950 text-yellow-300 shadow-[0_8px_22px_rgba(250,204,21,0.12)] transition hover:bg-blue-900 hover:text-yellow-200 active:scale-95 sm:h-11 sm:w-11"
+                className="grid h-9 w-9 place-items-center rounded-full border border-amber-200 bg-amber-50 text-amber-800 transition hover:bg-amber-100 active:scale-95 sm:h-11 sm:w-11"
                 aria-label={`Ligar para ${outroNome}`}
                 title="Abrir telefone"
               >
@@ -1662,7 +1595,7 @@ export default function ChatMensagens({
                   setMenuAtendimentoAberto((open) => !open)
                 }}
                 disabled={Boolean(etapaProcessando || enviando || anexando)}
-                className="grid h-9 w-9 place-items-center rounded-full border border-white/10 bg-white/[0.04] text-slate-300 transition hover:bg-white/[0.09] active:scale-95 sm:h-11 sm:w-11"
+                className="grid h-9 w-9 place-items-center rounded-full border border-slate-200 bg-slate-50 text-slate-700 transition hover:bg-slate-100 active:scale-95 sm:h-11 sm:w-11"
                 aria-label="Mais opções do atendimento"
                 aria-haspopup="menu"
                 aria-expanded={menuAtendimentoAberto}
@@ -1672,7 +1605,7 @@ export default function ChatMensagens({
               {menuAtendimentoAberto ? (
                 <div
                   role="menu"
-                  className="absolute right-0 top-[calc(100%+0.5rem)] z-30 w-52 overflow-hidden rounded-2xl border border-white/10 bg-[#0a1725] p-1.5 shadow-[0_22px_60px_rgba(0,0,0,0.6)]"
+                  className="absolute right-0 top-[calc(100%+0.5rem)] z-30 w-52 overflow-hidden rounded-2xl border border-slate-200 bg-white p-1.5 shadow-lg"
                 >
                   {podeCancelarAtendimento ? (
                     <button
@@ -1684,12 +1617,12 @@ export default function ChatMensagens({
                         setCancelamentoOutro('')
                         setCancelamentoAberto(true)
                       }}
-                      className="flex min-h-10 w-full items-center rounded-xl px-3 text-left text-sm font-black text-red-300 transition hover:bg-red-500/10"
+                      className="flex min-h-10 w-full items-center rounded-xl px-3 text-left text-sm font-black text-red-700 transition hover:bg-red-500/10"
                     >
                       Cancelar atendimento
                     </button>
                   ) : (
-                    <div className="px-3 py-2 text-xs font-semibold text-slate-400">
+                    <div className="px-3 py-2 text-xs font-semibold text-slate-600">
                       Nenhuma ação disponível.
                     </div>
                   )}
@@ -1700,26 +1633,26 @@ export default function ChatMensagens({
         </div>
 
         <div className="hidden mt-2 gap-1.5 overflow-x-auto pb-0.5 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-wrap sm:gap-2">
-          <div className="shrink-0 rounded-full border border-emerald-400/20 bg-emerald-500/10 px-2.5 py-1 text-[10px] font-bold text-emerald-100 sm:px-3 sm:py-1.5 sm:text-xs">
+          <div className="shrink-0 rounded-full border border-emerald-400/20 bg-emerald-500/10 px-2.5 py-1 text-[10px] font-bold text-emerald-800 sm:px-3 sm:py-1.5 sm:text-xs">
             100% do valor combinado fica com quem faz o serviço
           </div>
-          <div className="shrink-0 rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-1 text-[10px] font-bold text-slate-300 sm:px-3 sm:py-1.5 sm:text-xs">
+          <div className="shrink-0 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[10px] font-bold text-slate-700 sm:px-3 sm:py-1.5 sm:text-xs">
             {statusConversa}
           </div>
         </div>
       </div>
 
       {deveMostrarAnuncio ? (
-        <div className="border-b border-white/10 bg-slate-950 px-4 py-2">
-          <div className="rounded-2xl border border-yellow-400/20 bg-yellow-500/10 px-3 py-2 text-xs text-yellow-100">
+        <div className="border-b border-slate-200 bg-white px-4 py-2">
+          <div className="rounded-2xl border border-yellow-400/20 bg-yellow-500/10 px-3 py-2 text-xs text-amber-800">
             Espaço para anúncio leve em breve.
           </div>
         </div>
       ) : null}
 
       {!keyboardOpen ? (
-      <div className="shrink-0 bg-[#030b15] px-3 pb-1 pt-2 sm:px-5 sm:pb-2 sm:pt-3">
-        <div className="overflow-hidden rounded-[20px] border border-emerald-400/20 bg-[linear-gradient(145deg,#0a1b2a,#07111f)] shadow-[0_12px_30px_rgba(0,0,0,0.24)]">
+      <div className="shrink-0 bg-slate-50 px-3 pb-1 pt-2 sm:px-5 sm:pb-2 sm:pt-3">
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
           <div className="flex min-h-[66px] items-center gap-2.5 p-2.5 sm:min-h-[74px] sm:gap-3 sm:p-3">
             <div
               className="grid h-11 w-11 shrink-0 place-items-center rounded-[14px] border text-xl shadow-[0_10px_22px_rgba(15,23,42,0.2)] sm:h-12 sm:w-12 sm:text-2xl"
@@ -1737,9 +1670,9 @@ export default function ChatMensagens({
                   {categoriaLabel}
                 </div>
               ) : null}
-              <div className="truncate text-[14px] font-black leading-tight text-white sm:text-base">{nomeServicoCurto}</div>
-              <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[10px] font-black text-slate-400 sm:text-[11px]">
-                <span className="truncate text-emerald-400" title={pedidoValorChat.label}>{pedidoValorChat.value}</span>
+              <div className="truncate text-[14px] font-black leading-tight text-slate-950 sm:text-base">{nomeServicoCurto}</div>
+              <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[10px] font-black text-slate-600 sm:text-[11px]">
+                <span className="truncate text-emerald-700" title={pedidoValorChat.label}>{pedidoValorChat.value}</span>
                 <span className="text-slate-600">•</span>
                 <span className="truncate">{pedidoStatusMeta.label}</span>
               </div>
@@ -1751,7 +1684,7 @@ export default function ChatMensagens({
                 setDetalhesPedidoAberto((v) => !v)
               }}
               disabled={Boolean(etapaProcessando || enviando || anexando)}
-              className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-white/10 bg-white/[0.06] px-2.5 text-[10px] font-black text-slate-200 transition hover:bg-white/[0.10] active:scale-[0.98] sm:h-9 sm:px-3 sm:text-[11px]"
+              className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 text-[10px] font-black text-slate-700 transition hover:bg-slate-100 active:scale-[0.98] sm:h-9 sm:px-3 sm:text-[11px]"
             >
               Detalhes
               <IconChevronDown className={`h-4 w-4 transition ${detalhesPedidoAberto ? 'rotate-180' : ''}`} />
@@ -1762,13 +1695,13 @@ export default function ChatMensagens({
             <motion.div
               initial={reduzirMovimento ? false : { opacity: 0, height: 0 }}
               animate={{ opacity: 1, height: 'auto' }}
-              className="overflow-hidden border-t border-white/10 px-3 pb-3 pt-2 sm:px-4 sm:pb-3 sm:pt-3"
+              className="overflow-hidden border-t border-slate-200 px-3 pb-3 pt-2 sm:px-4 sm:pb-3 sm:pt-3"
             >
-              <div className="grid gap-2 text-[11px] font-semibold leading-snug text-slate-300 sm:grid-cols-[1fr_auto] sm:text-xs">
+              <div className="grid gap-2 text-[11px] font-semibold leading-snug text-slate-700 sm:grid-cols-[1fr_auto] sm:text-xs">
                 <p className="max-h-20 overflow-y-auto break-words pr-1">
                   {atendimento?.descricao || atendimento?.descricaoPedido || 'Detalhes não informados para este serviço.'}
                 </p>
-                <span className="rounded-full border border-white/10 bg-white/[0.05] px-3 py-1 text-[11px] font-black text-slate-300">{pedidoDataChat}</span>
+                <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-[11px] font-black text-slate-700">{pedidoDataChat}</span>
               </div>
             </motion.div>
           ) : null}
@@ -1780,7 +1713,7 @@ export default function ChatMensagens({
         status={pedidoStatus}
         action={acaoAtendimento}
         loadingActionId={etapaProcessando}
-        disabled={enviando || anexando || gravando || salvandoAvaliacao}
+        disabled={enviando || anexando || voiceBusy || salvandoAvaliacao}
         reducedMotion={reduzirMovimento}
         rating={avaliacaoEfetiva}
         onAction={acionarEtapaAtendimento}
@@ -1804,17 +1737,17 @@ export default function ChatMensagens({
           const element = event.currentTarget
           shouldStickToBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 96
         }}
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-smooth bg-[radial-gradient(circle_at_100%_8%,rgba(14,165,233,0.08),transparent_28%),radial-gradient(circle_at_0%_78%,rgba(16,185,129,0.07),transparent_34%),linear-gradient(135deg,rgba(255,255,255,0.012)_25%,transparent_25%)_0_0/28px_28px,#030b15] px-3 py-3 [scrollbar-gutter:stable] sm:px-5 sm:py-4"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-smooth bg-[#f3f6fc] px-3 py-3 [scrollbar-gutter:stable] sm:px-5 sm:py-4"
       >
         {avisoAtendimentoVisivel ? (
           <div className="mb-2 flex justify-center sm:mb-3">
             <button
               type="button"
               onClick={() => setAvisoAtendimentoVisivel(false)}
-              className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-emerald-400/20 bg-emerald-500/[0.09] px-2.5 py-1 text-[10px] font-bold text-emerald-100 shadow-[0_8px_20px_rgba(0,0,0,0.16)] transition hover:bg-emerald-500/15 sm:px-3 sm:py-1.5 sm:text-[11px]"
+              className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-emerald-400/20 bg-emerald-500/[0.09] px-2.5 py-1 text-[10px] font-bold text-emerald-800 transition hover:bg-emerald-500/15 sm:px-3 sm:py-1.5 sm:text-[11px]"
               aria-label="Fechar aviso de atendimento"
             >
-              <IconShield className="h-4 w-4 shrink-0 text-emerald-300" />
+              <IconShield className="h-4 w-4 shrink-0 text-emerald-700" />
               <span className="truncate">
                 {pedidoStatus === ATENDIMENTO_STATUS.FINALIZADO
                   ? 'Histórico do atendimento. Mensagens preservadas.'
@@ -1822,7 +1755,7 @@ export default function ChatMensagens({
                     ? 'Atendimento cancelado. A conversa permanece somente para consulta.'
                   : 'Atendimento ativo. Tudo fica registrado no app.'}
               </span>
-              <IconClose className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+              <IconClose className="h-3.5 w-3.5 shrink-0 text-slate-600" />
             </button>
           </div>
         ) : null}
@@ -1830,11 +1763,11 @@ export default function ChatMensagens({
         {mensagens.length === 0 ? (
           <div className="grid h-full min-h-[150px] place-items-center text-center sm:min-h-[240px]">
             <div className="max-w-xs sm:max-w-sm">
-              <div className="mx-auto grid h-11 w-11 place-items-center rounded-2xl border border-white/10 bg-white/[0.05] text-xl sm:h-14 sm:w-14 sm:text-2xl">
+              <div className="mx-auto grid h-11 w-11 place-items-center rounded-2xl border border-slate-200 bg-slate-50 text-xl sm:h-14 sm:w-14 sm:text-2xl">
                 💬
               </div>
-              <div className="mt-2 text-base font-black text-white sm:mt-4 sm:text-lg">Combine tudo por aqui</div>
-              <p className="mt-1 text-xs leading-relaxed text-slate-400 sm:mt-2 sm:text-sm">
+              <div className="mt-2 text-base font-black text-slate-950 sm:mt-4 sm:text-lg">Combine tudo por aqui</div>
+              <p className="mt-1 text-xs leading-relaxed text-slate-600 sm:mt-2 sm:text-sm">
                 Combine os detalhes na conversa. Para registrar o valor do serviço, use a proposta.
               </p>
             </div>
@@ -1852,12 +1785,13 @@ export default function ChatMensagens({
                 const mostrarDivisorDia = Boolean(dia && dia !== diaAnterior)
                 const divisorDia = mostrarDivisorDia ? (
                   <div className={`${index === 0 ? '' : 'mt-3'} mb-2 flex items-center gap-2 sm:mb-3 sm:gap-4`}>
-                    <span className="h-px flex-1 bg-white/10" />
-                    <span className="rounded-full bg-white/[0.06] px-2.5 py-0.5 text-[10px] font-black text-slate-400 sm:px-3 sm:py-1 sm:text-[11px]">{dia}</span>
-                    <span className="h-px flex-1 bg-white/10" />
+                    <span className="h-px flex-1 bg-slate-200" />
+                    <span className="rounded-full bg-slate-50 px-2.5 py-0.5 text-[10px] font-black text-slate-600 sm:px-3 sm:py-1 sm:text-[11px]">{dia}</span>
+                    <span className="h-px flex-1 bg-slate-200" />
                   </div>
                 ) : null
                 const autorAtual = String(msg.userId || msg.autorId || msg.autor || '')
+                const mensagemDeVoz = msg.anexo?.tipo === 'audio' || (!msg.anexo?.url && Boolean(msg.audio))
                 const mesmoAutorAnterior = Boolean(
                   anterior
                   && anterior.renderKind !== 'event'
@@ -1880,8 +1814,8 @@ export default function ChatMensagens({
                       transition={reduzirMovimento ? { duration: 0 } : { duration: 0.2 }}
                       className={`${index === 0 || mostrarDivisorDia ? '' : 'mt-2.5'} flex justify-center`}
                     >
-                      <div className="inline-flex max-w-[94%] items-center gap-1.5 rounded-full border border-emerald-400/20 bg-emerald-500/[0.09] px-2.5 py-1 text-[10px] font-bold leading-tight text-emerald-100 shadow-[0_8px_18px_rgba(0,0,0,0.14)] sm:max-w-[72%] sm:px-3 sm:py-1.5 sm:text-[11px]">
-                        <span className="shrink-0 text-emerald-300">{chip.icon}</span>
+                      <div className="inline-flex max-w-[94%] items-center gap-1.5 rounded-full border border-emerald-400/20 bg-emerald-500/[0.09] px-2.5 py-1 text-[10px] font-bold leading-tight text-emerald-800 sm:max-w-[72%] sm:px-3 sm:py-1.5 sm:text-[11px]">
+                        <span className="shrink-0 text-emerald-700">{chip.icon}</span>
                         <span className="break-words text-center">{chip.label}</span>
                         {hora ? <span className="shrink-0 text-[10px] font-bold text-slate-500">{hora}</span> : null}
                       </div>
@@ -1900,36 +1834,37 @@ export default function ChatMensagens({
                     className={`flex items-end gap-2 ${index === 0 || mostrarDivisorDia ? '' : mesmoAutorAnterior ? 'mt-1.5' : 'mt-3'} ${minha ? 'justify-end' : 'justify-start'}`}
                   >
                   {!minha && !mesmoAutorProximo ? (
-                    <div className="mb-1 grid h-7 w-7 shrink-0 place-items-center overflow-hidden rounded-full border border-cyan-300/25 bg-gradient-to-br from-blue-500 to-emerald-400 text-[10px] font-black text-white sm:h-8 sm:w-8 sm:text-xs">
+                    <div className="mb-1 grid h-7 w-7 shrink-0 place-items-center overflow-hidden rounded-full border border-cyan-300/25 bg-gradient-to-br from-blue-700 to-violet-600 text-[10px] font-black text-white sm:h-8 sm:w-8 sm:text-xs">
                       {outroFoto ? (
                         <div className="h-full w-full bg-cover bg-center" style={{ backgroundImage: `url(${JSON.stringify(outroFoto)})` }} aria-hidden="true" />
                       ) : outroInicial}
                     </div>
                   ) : !minha ? <div className="h-7 w-7 shrink-0 sm:h-8 sm:w-8" aria-hidden="true" /> : null}
-                  <div className={`min-w-0 max-w-[84%] sm:max-w-[70%] ${minha ? 'text-right' : 'text-left'}`}>
+                  <div className={`min-w-0 max-w-[84%] sm:max-w-[70%] ${mensagemDeVoz ? 'w-[min(100%,260px)]' : ''} ${minha ? 'text-right' : 'text-left'}`}>
                     {!mesmoAutorAnterior ? (
-                      <div className={`mb-1 px-1 text-[10px] font-black uppercase tracking-[0.08em] ${minha ? 'text-emerald-300/80' : 'text-cyan-200/75'}`}>
+                      <div className={`mb-1 px-1 text-[10px] font-black uppercase tracking-[0.08em] ${minha ? 'text-blue-800' : 'text-slate-600'}`}>
                         {minha ? 'Você' : safeName(msg.autor, outroNome)}
                       </div>
                     ) : null}
                     <div
                       className={[
-                        'rounded-[18px] px-3.5 py-2.5 shadow-[0_10px_24px_rgba(0,0,0,0.2)] sm:rounded-[20px] sm:px-4 sm:py-3',
+                        'rounded-[18px] border text-slate-950',
+                        mensagemDeVoz ? 'px-1.5 py-0.5 sm:px-2' : 'px-3 py-2 sm:px-3.5',
                          minha
-                          ? `${mesmoAutorAnterior ? 'rounded-tr-[9px]' : ''} ${mesmoAutorProximo ? 'rounded-br-[9px]' : 'rounded-br-[5px]'} border border-emerald-300/30 bg-[linear-gradient(135deg,rgba(6,95,70,0.98),rgba(4,120,87,0.82))] text-white`
-                          : `${mesmoAutorAnterior ? 'rounded-tl-[9px]' : ''} ${mesmoAutorProximo ? 'rounded-bl-[9px]' : 'rounded-bl-[5px]'} border border-cyan-200/15 bg-[linear-gradient(135deg,#172b42,#101d2e)] text-slate-50`,
+                          ? `${mesmoAutorAnterior ? 'rounded-tr-[9px]' : ''} ${mesmoAutorProximo ? 'rounded-br-[9px]' : 'rounded-br-[5px]'} border-blue-200/75 bg-[#e9eeff]`
+                          : `${mesmoAutorAnterior ? 'rounded-tl-[9px]' : ''} ${mesmoAutorProximo ? 'rounded-bl-[9px]' : 'rounded-bl-[5px]'} border-slate-200 bg-white`,
                       ].join(' ')}
                     >
                       {msg.texto ? (
                         <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[14px] leading-relaxed sm:text-base">{msg.texto}</div>
                       ) : null}
 
-                      <MensagemAnexo anexo={msg.anexo} audioLegacy={msg.audio} duracao={msg.duracao} />
+                      <MensagemAnexo anexo={msg.anexo} audioLegacy={msg.audio} duracao={msg.duracao} hora={hora} minha={minha} />
 
-                      <div className={`mt-0.5 flex items-center gap-1 text-[9px] text-white/60 sm:mt-1 sm:text-[10px] ${minha ? 'justify-end' : 'justify-start'}`}>
+                      {!mensagemDeVoz ? <div className={`mt-0.5 flex items-center gap-1 text-[10px] text-slate-600 ${minha ? 'justify-end' : 'justify-start'}`}>
                         <span>{hora}</span>
-                        {minha ? <IconCheck className="h-3.5 w-3.5 text-cyan-200" /> : null}
-                      </div>
+                        {minha ? <IconCheck className="h-3.5 w-3.5 text-blue-700" /> : null}
+                      </div> : null}
                     </div>
                   </div>
                   </motion.div>
@@ -1941,11 +1876,11 @@ export default function ChatMensagens({
       </div>
 
       <div
-        className="relative z-20 shrink-0 border-t border-emerald-400/10 bg-[#030b15]/96 px-2.5 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-[0_-14px_34px_rgba(0,0,0,0.28)] backdrop-blur-xl sm:px-5 sm:py-3 sm:pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+        className="relative z-20 shrink-0 border-t border-slate-200 bg-white px-2.5 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-5 sm:py-3 sm:pb-[max(0.75rem,env(safe-area-inset-bottom))]"
         data-chat-composer="true"
       >
         {chatSomenteLeitura ? (
-          <div className="rounded-2xl border border-red-400/15 bg-red-500/[0.07] px-3 py-2 text-center text-xs font-bold text-slate-300">
+          <div className="rounded-2xl border border-red-400/15 bg-red-500/[0.07] px-3 py-2 text-center text-xs font-bold text-slate-700">
             Conversa encerrada após o cancelamento. O histórico continua disponível.
           </div>
         ) : null}
@@ -1965,39 +1900,30 @@ export default function ChatMensagens({
           onChange={(e) => selecionarArquivo(e)}
         />
 
-        {!keyboardOpen && !pedido && !chatSomenteLeitura ? (
+        {!keyboardOpen && !voiceBusy && !pedido && !chatSomenteLeitura ? (
           <div className="mb-1.5 flex touch-pan-x gap-1.5 overflow-x-auto overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:mb-2 sm:gap-2">
             <button
               type="button"
               onClick={chamarAtencao}
-              disabled={!outroId || enviando || anexando || gravando || chamandoAtencao}
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-orange-400/25 bg-orange-500/10 px-2.5 text-[10px] font-black text-white transition hover:bg-orange-500/15 active:scale-[0.97] disabled:opacity-50"
+              disabled={!outroId || enviando || anexando || voiceBusy || chamandoAtencao}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-orange-400/25 bg-orange-500/10 px-2.5 text-[10px] font-black text-orange-800 transition hover:bg-orange-500/15 active:scale-[0.97] disabled:opacity-50"
             >
-              <IconBell className="h-4 w-4 text-orange-300" />
+              <IconBell className="h-4 w-4 text-orange-700" />
               {chamandoAtencao ? 'Enviando' : 'Chamar'}
             </button>
             <button
               type="button"
               onClick={() => cameraInputRef.current?.click()}
-              disabled={!pedidoId || enviando || anexando || gravando}
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-blue-400/25 bg-blue-500/[0.08] px-2.5 text-[10px] font-black text-white transition hover:bg-blue-500/15 disabled:opacity-50"
+              disabled={!pedidoId || enviando || anexando || voiceBusy}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-blue-400/25 bg-blue-500/[0.08] px-2.5 text-[10px] font-black text-blue-800 transition hover:bg-blue-500/15 disabled:opacity-50"
             >
-              <IconCamera className="h-4 w-4 text-blue-400" />
+              <IconCamera className="h-4 w-4 text-blue-700" />
               Foto
-            </button>
-            <button
-              type="button"
-              onClick={gravando ? solicitarParadaGravacao : iniciarGravacao}
-              disabled={!pedidoId || enviando || anexando}
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-purple-400/25 bg-purple-500/[0.08] px-2.5 text-[10px] font-black text-white transition hover:bg-purple-500/15 disabled:opacity-50"
-            >
-              <IconMic className="h-4 w-4 text-purple-400" />
-              {gravando ? 'Parar áudio' : 'Áudio'}
             </button>
           </div>
         ) : null}
 
-        {!keyboardOpen && !gravando && !chatSomenteLeitura ? (
+        {!keyboardOpen && !voiceBusy && !chatSomenteLeitura ? (
           <div className="relative mb-1.5 sm:mb-2">
             <div className="flex touch-pan-x snap-x gap-1.5 overflow-x-auto overscroll-x-contain pr-7 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               {sugestoesVisiveis.map((sugestao) => (
@@ -2006,43 +1932,43 @@ export default function ChatMensagens({
                 type="button"
                 onClick={() => enviar(sugestao.texto)}
                 disabled={enviando || anexando || !!anexoSelecionado}
-                className="inline-flex h-7 shrink-0 snap-start items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.045] px-2.5 text-[10px] font-bold text-slate-200 transition hover:border-emerald-400/30 hover:bg-emerald-500/[0.08] active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 sm:h-8 sm:px-3 sm:text-[11px]"
+                className="inline-flex h-7 shrink-0 snap-start items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 text-[10px] font-bold text-slate-700 transition hover:border-emerald-400/30 hover:bg-emerald-500/[0.08] active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 sm:h-8 sm:px-3 sm:text-[11px]"
               >
                 <span aria-hidden="true">{sugestao.icon}</span>
                 {sugestao.label}
               </button>
               ))}
             </div>
-            <div className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-[#030b15] to-transparent" aria-hidden="true" />
+            <div className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-white to-transparent" aria-hidden="true" />
           </div>
         ) : null}
 
-        {anexoSelecionado ? (
-          <div className="mb-1.5 overflow-hidden rounded-2xl border border-white/10 bg-white/[0.06] sm:mb-2">
+        {anexoSelecionado && !voiceBusy ? (
+          <div className="mb-1.5 overflow-hidden rounded-2xl border border-slate-200 bg-slate-50 sm:mb-2">
             <div className="flex items-center gap-2 p-2 sm:gap-3 sm:p-2.5">
               {anexoSelecionado.tipo === 'imagem' ? (
                 <div
-                  className="h-11 w-11 shrink-0 rounded-xl bg-slate-900 bg-cover bg-center sm:h-14 sm:w-14"
+                  className="h-11 w-11 shrink-0 rounded-xl bg-slate-100 bg-cover bg-center sm:h-14 sm:w-14"
                   style={{ backgroundImage: `url(${JSON.stringify(anexoSelecionado.previewUrl)})` }}
                   aria-label={anexoSelecionado.nome}
                 />
               ) : anexoSelecionado.tipo === 'video' ? (
-                <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-slate-900 text-lg sm:h-14 sm:w-14 sm:text-xl">🎥</div>
+                <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-slate-100 text-lg sm:h-14 sm:w-14 sm:text-xl">🎥</div>
               ) : anexoSelecionado.tipo === 'audio' ? (
                 <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-emerald-600 text-lg sm:h-14 sm:w-14 sm:text-xl">🎤</div>
               ) : (
-                <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-slate-800 text-lg sm:h-14 sm:w-14 sm:text-xl">📎</div>
+                <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-slate-100 text-lg sm:h-14 sm:w-14 sm:text-xl">📎</div>
               )}
               <div className="min-w-0 flex-1">
-                <div className="truncate text-xs font-black text-white sm:text-sm">{anexoSelecionado.nome}</div>
-                <div className="mt-0.5 text-[11px] font-semibold text-slate-400 sm:text-xs">
+                <div className="truncate text-xs font-black text-slate-950 sm:text-sm">{anexoSelecionado.nome}</div>
+                <div className="mt-0.5 text-[11px] font-semibold text-slate-600 sm:text-xs">
                   {previewAnexo(anexoSelecionado)} {anexoSelecionado.tamanho ? `· ${formatarTamanho(anexoSelecionado.tamanho)}` : ''}
                 </div>
               </div>
               <button
                 type="button"
                 onClick={limparAnexoSelecionado}
-                className="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-white/10 bg-white/[0.08] text-base font-black text-white hover:bg-white/[0.14] sm:h-10 sm:w-10 sm:rounded-2xl sm:text-lg"
+                className="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-slate-200 bg-slate-100 text-base font-black text-slate-700 hover:bg-slate-100 sm:h-10 sm:w-10 sm:rounded-2xl sm:text-lg"
                 aria-label="Remover anexo"
               >
                 ×
@@ -2051,55 +1977,28 @@ export default function ChatMensagens({
           </div>
         ) : null}
 
-        <div className={chatSomenteLeitura ? 'hidden' : 'flex items-end gap-2'}>
-          <button
-            type="button"
-            onClick={() => arquivoInputRef.current?.click()}
-            disabled={!pedidoId || enviando || anexando || gravando}
-            className={[
-              'grid h-11 w-11 shrink-0 place-items-center rounded-full border text-white transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50',
-              gravando
-                ? 'border-red-400/40 bg-red-500/20 text-red-100'
-                : 'border-white/10 bg-white/[0.07] hover:bg-white/[0.12]',
-            ].join(' ')}
-            title="Anexar"
-            aria-label="Anexar"
-          >
-            <IconPlus className="h-5 w-5 sm:h-6 sm:w-6" />
-          </button>
-          <button
-            type="button"
-            onClick={() => cameraInputRef.current?.click()}
-            disabled={!pedidoId || enviando || anexando || gravando}
-            className="hidden"
-            title="Abrir câmera"
-            aria-label="Abrir câmera"
-          >
-            📷
-          </button>
+        {voiceError && !chatSomenteLeitura ? (
+          <p role="status" className="mb-1.5 rounded-lg bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800">{voiceError}</p>
+        ) : null}
 
-          <button
-            type="button"
-            onClick={() => arquivoInputRef.current?.click()}
-            disabled={!pedidoId || enviando || anexando || gravando}
-            className="hidden"
-            title="Anexar arquivo"
-            aria-label="Anexar arquivo"
-          >
-            📎
-          </button>
-
-
-          <div className="min-w-0 flex-1">
-            {gravando ? (
-              <div className="flex h-10 items-center rounded-full border border-red-500/30 bg-red-500/10 px-3 text-xs font-mono text-red-200 sm:h-11 sm:px-4 sm:text-sm">
-                Gravando... {formatarTempo(tempo)}
-              </div>
-            ) : (
+        <div className={chatSomenteLeitura ? 'hidden' : 'flex min-w-0 items-end gap-1.5 sm:gap-2'}>
+          {!voiceBusy ? (
+            <>
+              <button
+                type="button"
+                onClick={() => arquivoInputRef.current?.click()}
+                disabled={!pedidoId || enviando || anexando}
+                className="grid size-11 shrink-0 place-items-center rounded-full bg-slate-100 text-slate-700 transition hover:bg-slate-200 active:scale-95 disabled:opacity-50"
+                title="Anexar"
+                aria-label="Anexar"
+              >
+                <IconPlus className="h-5 w-5 sm:h-6 sm:w-6" />
+              </button>
               <textarea
                 value={texto}
                 onChange={(e) => setTexto(e.target.value.slice(0, LIMITE_TEXTO))}
                 onKeyDown={onKeyDown}
+                aria-label="Mensagem"
                 placeholder={anexoSelecionado ? 'Adicionar legenda...' : 'Digite sua mensagem...'}
                 rows={1}
                 onFocus={() => {
@@ -2110,42 +2009,30 @@ export default function ChatMensagens({
                     if (chatRef.current) chatRef.current.scrollTop = chatRef.current.scrollHeight
                   }, 180)
                 }}
-                className="min-h-11 w-full max-h-24 resize-none overflow-y-auto rounded-[22px] border border-white/10 bg-white/[0.07] px-3.5 py-3 text-sm leading-snug text-white outline-none [field-sizing:content] placeholder:text-slate-500 focus:border-emerald-400/40 focus:ring-2 focus:ring-emerald-500/15 sm:px-4 sm:text-sm"
+                className="max-h-24 min-h-11 min-w-0 flex-1 resize-none overflow-y-auto rounded-[22px] border border-slate-200 bg-slate-50 px-3 py-3 text-base leading-snug text-slate-950 outline-none [field-sizing:content] placeholder:text-slate-500 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 sm:px-4 sm:text-sm"
               />
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={gravando ? solicitarParadaGravacao : iniciarGravacao}
-            disabled={!pedidoId || enviando || anexando}
-            className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.04] text-slate-300 transition hover:bg-white/[0.08] disabled:opacity-50"
-            aria-label={gravando ? 'Parar audio' : 'Gravar audio'}
-          >
-            {gravando ? <IconStop className="h-5 w-5 text-red-300" /> : <IconMic className="h-5 w-5" />}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => enviar()}
-            disabled={enviando || anexando || (!texto.trim() && !anexoSelecionado) || gravando}
-            className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-emerald-500 text-white shadow-[0_10px_24px_rgba(34,197,94,0.26)] transition hover:bg-emerald-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 [&_span]:hidden"
-          >
-            {enviando || anexando ? (
-              '...'
-            ) : (
-              <>
-                <IconSend className="h-5 w-5 sm:h-6 sm:w-6" />
-                <span className="sm:hidden">➤</span>
-                <span className="hidden sm:inline">Enviar</span>
-              </>
-            )}
-          </button>
+            </>
+          ) : capture.draft ? (
+            <ChatVoiceReview draft={capture.draft} sending={anexando} onSend={enviarAudioGravado}
+              onDiscard={() => {
+                voiceAttemptRef.current = null
+                setVoiceSendError('')
+                voiceRecorder.current?.cancel()
+              }} />
+          ) : <ChatRecordingStatus recorder={voiceRecorder} capture={capture} />}
+          <ChatVoiceMic recorder={voiceRecorder} capture={capture} disabled={!pedidoId || enviando || anexando || chatSomenteLeitura} />
+          {!voiceBusy && (texto.trim() || anexoSelecionado || enviando) ? (
+            <button type="button" aria-label={enviando || anexando ? 'Enviando mensagem' : 'Enviar mensagem'}
+              onClick={() => enviar()} disabled={enviando || anexando}
+              className="grid size-11 shrink-0 place-items-center rounded-full bg-blue-700 text-white transition hover:bg-blue-800 active:scale-95 disabled:opacity-50">
+              {enviando || anexando ? '…' : <IconSend className="h-5 w-5" />}
+            </button>
+          ) : null}
         </div>
       </div>
 
       {confirmacaoFinalizacaoAberta ? (
-        <div className="fixed inset-0 z-[100001] flex items-center justify-center bg-slate-950/82 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-[100001] flex items-center justify-center bg-slate-950/35 p-4 backdrop-blur-sm">
           <motion.div
             role="dialog"
             aria-modal="true"
@@ -2153,9 +2040,9 @@ export default function ChatMensagens({
             initial={reduzirMovimento ? false : { opacity: 0, y: 14, scale: 0.97 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             transition={reduzirMovimento ? { duration: 0 } : { duration: 0.2 }}
-            className="w-full max-w-sm rounded-[22px] border border-emerald-300/20 bg-[#07111f] p-4 text-white shadow-[0_28px_90px_rgba(0,0,0,0.62)]"
+            className="w-full max-w-sm rounded-[22px] border border-emerald-300/20 bg-white p-4 text-slate-950 shadow-xl"
           >
-            <div className="grid h-11 w-11 place-items-center rounded-full bg-emerald-500/15 text-emerald-300">
+            <div className="grid h-11 w-11 place-items-center rounded-full bg-emerald-500/15 text-emerald-700">
               <IconCheck className="h-6 w-6" />
             </div>
             <h2 id="confirmar-finalizacao-titulo" className="mt-3 text-lg font-black">
@@ -2165,7 +2052,7 @@ export default function ChatMensagens({
                 ? 'Confirmar que o serviço foi concluído?'
                 : 'Solicitar conclusão do serviço?'}
             </h2>
-            <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
+            <p className="mt-1.5 text-sm leading-relaxed text-slate-700">
               {acaoAtendimento?.id === 'en_route'
                 ? 'Use esta etapa quando o combinado estiver fechado e você realmente iniciar o deslocamento.'
                 : acaoAtendimento?.clientDecision
@@ -2177,7 +2064,7 @@ export default function ChatMensagens({
                 type="button"
                 onClick={() => setConfirmacaoFinalizacaoAberta(false)}
                 disabled={Boolean(etapaProcessando)}
-                className="min-h-11 rounded-xl border border-white/10 bg-white/[0.06] text-sm font-black text-slate-200 hover:bg-white/10 disabled:opacity-50"
+                className="min-h-11 rounded-xl border border-slate-200 bg-slate-50 text-sm font-black text-slate-700 hover:bg-slate-100 disabled:opacity-50"
               >
                 Cancelar
               </button>
@@ -2188,7 +2075,7 @@ export default function ChatMensagens({
                   finalizarAtendimento({ confirmado: true })
                 }}
                 disabled={Boolean(etapaProcessando)}
-                className="min-h-11 rounded-xl bg-emerald-500 px-2 text-sm font-black text-white hover:bg-emerald-400 disabled:opacity-50"
+                className="min-h-11 rounded-xl bg-blue-700 px-2 text-sm font-black text-white hover:bg-blue-800 disabled:opacity-50"
               >
                 {acaoAtendimento?.id === 'en_route'
                   ? 'Estou a caminho'
@@ -2200,7 +2087,7 @@ export default function ChatMensagens({
       ) : null}
 
       {cancelamentoAberto ? (
-        <div className="fixed inset-0 z-[100002] flex items-center justify-center bg-slate-950/84 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-[100002] flex items-center justify-center bg-slate-950/35 p-4 backdrop-blur-sm">
           <motion.div
             role="dialog"
             aria-modal="true"
@@ -2208,11 +2095,11 @@ export default function ChatMensagens({
             initial={reduzirMovimento ? false : { opacity: 0, y: 14, scale: 0.97 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             transition={reduzirMovimento ? { duration: 0 } : { duration: 0.2 }}
-            className="max-h-[88dvh] w-full max-w-md overflow-y-auto rounded-[24px] border border-red-300/20 bg-[#07111f] p-4 text-white shadow-[0_28px_90px_rgba(0,0,0,0.68)] sm:p-5"
+            className="max-h-[88dvh] w-full max-w-md overflow-y-auto rounded-[24px] border border-red-300/20 bg-white p-4 text-slate-950 shadow-xl sm:p-5"
           >
-            <div className="grid h-11 w-11 place-items-center rounded-full bg-red-500/12 text-xl text-red-300" aria-hidden="true">×</div>
+            <div className="grid h-11 w-11 place-items-center rounded-full bg-red-500/12 text-xl text-red-700" aria-hidden="true">×</div>
             <h2 id="cancelar-atendimento-titulo" className="mt-3 text-lg font-black">Cancelar atendimento?</h2>
-            <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
+            <p className="mt-1.5 text-sm leading-relaxed text-slate-700">
               {cancelamentoDepoisDaChegada
                 ? 'O profissional já informou que chegou. Confirme o cancelamento e registre o motivo para preservar o histórico do atendimento.'
                 : cancelamentoDepoisDoCaminho
@@ -2220,13 +2107,13 @@ export default function ChatMensagens({
                   : 'O atendimento será encerrado para os dois participantes. O motivo ficará apenas no registro privado.'}
             </p>
             <fieldset className="mt-4 grid gap-2">
-              <legend className="mb-1 text-xs font-black uppercase tracking-[0.12em] text-slate-400">Motivo</legend>
+              <legend className="mb-1 text-xs font-black uppercase tracking-[0.12em] text-slate-600">Motivo</legend>
               {ATTENDANCE_CANCELLATION_REASONS.map((reason) => (
                 <label
                   key={reason.code}
                   className={`flex min-h-10 cursor-pointer items-center gap-2 rounded-xl border px-3 text-sm font-bold transition ${cancelamentoMotivoCodigo === reason.code
-                    ? 'border-red-400/35 bg-red-500/10 text-white'
-                    : 'border-white/10 bg-white/[0.035] text-slate-300 hover:bg-white/[0.06]'}`}
+                    ? 'border-red-300 bg-red-50 text-red-800'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'}`}
                 >
                   <input
                     type="radio"
@@ -2247,10 +2134,10 @@ export default function ChatMensagens({
                 maxLength={160}
                 rows={3}
                 placeholder="Descreva brevemente o motivo"
-                className="mt-3 w-full resize-none rounded-xl border border-white/10 bg-white/[0.05] px-3 py-2 text-sm text-white outline-none placeholder:text-slate-500 focus:border-red-400/35"
+                className="mt-3 w-full resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-950 outline-none placeholder:text-slate-500 focus:border-red-400/35"
               />
             ) : null}
-            <p className="mt-3 text-xs leading-relaxed text-slate-400">
+            <p className="mt-3 text-xs leading-relaxed text-slate-600">
               O cancelamento não aplica penalidade automática de reputação. O registro poderá ser usado em análise futura de suporte.
             </p>
             <div className="mt-4 grid grid-cols-2 gap-2">
@@ -2258,7 +2145,7 @@ export default function ChatMensagens({
                 type="button"
                 onClick={() => setCancelamentoAberto(false)}
                 disabled={etapaProcessando === 'cancel'}
-                className="min-h-11 rounded-xl border border-white/10 bg-white/[0.06] text-sm font-black text-slate-200 hover:bg-white/10 disabled:opacity-50"
+                className="min-h-11 rounded-xl border border-slate-200 bg-slate-50 text-sm font-black text-slate-700 hover:bg-slate-100 disabled:opacity-50"
               >
                 Voltar
               </button>
@@ -2266,7 +2153,7 @@ export default function ChatMensagens({
                 type="button"
                 onClick={cancelarAtendimento}
                 disabled={!cancelamentoValido || etapaProcessando === 'cancel'}
-                className="min-h-11 rounded-xl bg-red-500 px-2 text-sm font-black text-white hover:bg-red-400 disabled:cursor-not-allowed disabled:opacity-45"
+                className="min-h-11 rounded-xl bg-red-700 px-2 text-sm font-black text-white hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-45"
               >
                 {etapaProcessando === 'cancel' ? 'Cancelando...' : 'Confirmar cancelamento'}
               </button>
@@ -2277,6 +2164,7 @@ export default function ChatMensagens({
 
       <AvaliacaoAtendimentoModal
         pedido={avaliacaoAberta && pedido && !avaliacaoEfetiva ? { ...pedido, status: ATENDIMENTO_STATUS.FINALIZADO } : null}
+        tone="light"
         nota={avaliacaoNota}
         comentario={avaliacaoComentario}
         salvando={salvandoAvaliacao}
@@ -2290,11 +2178,11 @@ export default function ChatMensagens({
         <motion.div
           initial={reduzirMovimento ? false : { opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
-          className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-[100004] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 rounded-2xl border border-amber-300/25 bg-slate-950 px-4 py-3 text-center shadow-[0_20px_65px_rgba(0,0,0,0.52)]"
+          className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-[100004] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 rounded-2xl border border-amber-300/25 bg-white px-4 py-3 text-center shadow-lg"
           role="status"
         >
-          <div className="font-black text-amber-300">Obrigado pela avaliação!</div>
-          <div className="mt-0.5 text-xs font-semibold text-slate-300">Ela já faz parte do histórico deste atendimento.</div>
+          <div className="font-black text-amber-800">Obrigado pela avaliação!</div>
+          <div className="mt-0.5 text-xs font-semibold text-slate-700">Ela já faz parte do histórico deste atendimento.</div>
         </motion.div>
       ) : null}
     </div>

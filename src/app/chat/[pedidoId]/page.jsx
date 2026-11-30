@@ -378,7 +378,7 @@ function ChatPageContent() {
     || Boolean(pedidoId && authUser?.uid && sourceStatus === 'loading')
 
   return (
-    <main className="fixed inset-0 z-[100000] h-[100svh] overflow-hidden bg-[#050b12] text-white supports-[height:100dvh]:h-[100dvh]">
+    <main className="fixed inset-0 z-[100000] h-[100svh] overflow-hidden bg-[#f3f6fc] text-slate-950 supports-[height:100dvh]:h-[100dvh]">
       <div className="relative h-full min-h-0 w-full overflow-hidden">
         {pedidoId && authUser?.uid && sourceStatus === 'ready' && pedidoChat ? (
           <ChatMensagens
@@ -399,10 +399,10 @@ function ChatPageContent() {
         ) : loadingAuthoritativeContext ? (
           <ChatScreenSkeleton />
         ) : (
-          <div className="grid h-full place-items-center bg-[#050b12] p-6 text-center">
+          <div className="grid h-full place-items-center bg-[#f3f6fc] p-6 text-center">
             <div>
-              <div className="text-xl font-black text-white">Conversa indisponível</div>
-              <p className="mt-2 text-sm text-slate-400">
+              <div className="text-xl font-black text-slate-950">Conversa indisponível</div>
+              <p className="mt-2 text-sm text-slate-600">
                 Entre no app novamente ou abra a conversa pela lista de pedidos.
               </p>
             </div>
@@ -411,9 +411,9 @@ function ChatPageContent() {
       </div>
 
       {toast ? (
-        <div className="fixed bottom-5 left-1/2 z-[99999] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 rounded-2xl border border-white/10 bg-slate-950 px-4 py-3 text-sm font-bold text-white shadow-[0_18px_60px_rgba(0,0,0,0.4)]">
-          <div className="text-white">{toast.title || 'Corre Aqui'}</div>
-          {toast.message ? <div className="mt-1 text-xs text-slate-400">{toast.message}</div> : null}
+        <div className="fixed bottom-5 left-1/2 z-[100003] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-bold text-slate-950 shadow-lg">
+          <div className="text-slate-950">{toast.title || 'Corre Aqui'}</div>
+          {toast.message ? <div className="mt-1 text-xs text-slate-600">{toast.message}</div> : null}
         </div>
       ) : null}
     </main>
