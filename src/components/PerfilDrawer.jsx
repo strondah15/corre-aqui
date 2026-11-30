@@ -30,6 +30,7 @@ import { normalizeProfileStatus, projectPublicProfileForWrite, safePublicImageUr
 import { normalizePublicRequest } from "@/lib/publicRequests";
 import { logoutFirebaseSession } from "@/lib/sessionLogout";
 import { ListPanelSkeleton } from "@/components/LoadingSkeletons";
+import { useNotificationFeed } from "@/components/NotificationFeedProvider";
 import ProfessionalPortfolioSection from "@/components/ProfessionalPortfolioSection";
 import { useAttendanceEarnings } from "@/hooks/useAttendancePricing";
 import { summarizeAttendanceEarnings } from "@/lib/attendanceEarnings";
@@ -381,7 +382,7 @@ function ConfigIcon({ children, tone = "blue" }) {
   );
 }
 
-function ConfigToggle({ checked, onChange, label, tone = "blue" }) {
+function ConfigToggle({ checked, onChange, label, tone = "blue", disabled = false }) {
   const colors = {
     blue: "bg-blue-600",
     violet: "bg-violet-600",
@@ -391,7 +392,7 @@ function ConfigToggle({ checked, onChange, label, tone = "blue" }) {
 
   return (
     <label className="relative inline-flex h-9 w-[74px] shrink-0 cursor-pointer items-center" title={label}>
-      <input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} aria-label={label} className="peer sr-only" />
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} aria-label={label} className="peer sr-only" />
       <span className={["absolute inset-0 rounded-full border p-1 text-[10px] font-black transition", checked ? [colors[tone] || colors.blue, "border-transparent text-white"] : "border-slate-200 bg-slate-100 text-slate-400"].join(" ")}>
         <span className={["absolute top-1 h-7 w-7 rounded-full bg-white shadow-[0_3px_10px_rgba(15,23,42,0.20)] transition", checked ? "left-[42px]" : "left-1"].join(" ")} />
         <span className={["absolute top-0 flex h-9 w-full items-center", checked ? "justify-start pl-2" : "justify-end pr-2"].join(" ")}>{checked ? "ON" : "OFF"}</span>
@@ -459,6 +460,39 @@ function ConfigSection({ id, title, description, icon, tone, open, onToggle, chi
         </motion.div>
       ) : null}
     </section>
+  );
+}
+
+function NotificationSoundSettings() {
+  const { feed, changeSound, previewSound } = useNotificationFeed();
+  const [pending, setPending] = useState(null);
+  const [feedback, setFeedback] = useState("");
+  const enabled = pending ?? feed.preferences?.sound ?? true;
+  const available = Boolean(feed.uid && feed.preferences);
+
+  async function change(enabledValue) {
+    setPending(enabledValue);
+    setFeedback("");
+    const saved = await changeSound(enabledValue);
+    setPending(null);
+    if (!saved) setFeedback("Não foi possível salvar a preferência de som.");
+  }
+
+  async function listen() {
+    setFeedback("");
+    if (!await previewSound()) setFeedback("Não foi possível tocar o som agora. Tente novamente com o app aberto.");
+  }
+
+  return (
+    <>
+      <ConfigRow icon="♪" title="Som das notificações" description={`${enabled ? "Ativado" : "Desativado"} com o app aberto.`} tone="violet">
+        <ConfigToggle checked={enabled} disabled={!available || pending !== null} onChange={change} label="Som das notificações" tone="violet" />
+      </ConfigRow>
+      <ConfigRow icon="▷" title="Ouvir som" description="Reproduza o som oficial neste dispositivo." tone="violet" onClick={available ? listen : undefined}>
+        <span className="text-xl font-black text-violet-600" aria-hidden="true">&rarr;</span>
+      </ConfigRow>
+      {feedback ? <p role="status" className="px-3 py-2 text-xs font-semibold text-violet-800">{feedback}</p> : null}
+    </>
   );
 }
 
@@ -552,6 +586,7 @@ function ConfiguracoesOrganizadas({
               </button>
             ))}
           </div>
+          <NotificationSoundSettings />
           <ConfigRow icon="&gt;" title="Testar notifica&ccedil;&atilde;o" description={pushAtivo ? "Envie uma notifica&ccedil;&atilde;o de teste para este dispositivo." : "Ative as notifica&ccedil;&otilde;es neste aparelho antes de testar."} tone="violet" onClick={pushCanUse && pushAtivo ? onTestPush : undefined}>
             <span className="text-xl font-black text-violet-600">&rarr;</span>
           </ConfigRow>

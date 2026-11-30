@@ -68,6 +68,7 @@ import { attendancePricePresentation } from '@/lib/attendancePricing'
 import { summarizeAttendanceEarnings } from '@/lib/attendanceEarnings'
 import { formatServicePriceCents } from '@/lib/servicePricing'
 import { useActiveAttendancePricing, useAttendanceEarnings } from '@/hooks/useAttendancePricing'
+import { useNotificationFeed } from '@/components/NotificationFeedProvider'
 import AttendanceEarningsPanel from '@/components/AttendanceEarningsPanel'
 
 import StatusFluxoServico from '@/components/StatusFluxoServico'
@@ -1464,8 +1465,6 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
   const [boostPedidoModal, setBoostPedidoModal] = useState(null)
   const [boostCheckoutLoading, setBoostCheckoutLoading] = useState(false)
   const [boostCheckoutResult, setBoostCheckoutResult] = useState(null)
-  const notificacoesInicializadasRef = useRef(false)
-  const notificacoesVistasRef = useRef(new Set())
   const recompensasEmCursoRef = useRef(new Set())
   const recompensasNaoElegiveisRef = useRef(new Set())
   const authoritativeAcceptLockRef = useRef('')
@@ -1523,6 +1522,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
 
   const [unreadInbox, setUnreadInbox] = useState(0)
   const [notificacoesNaoLidas, setNotificacoesNaoLidas] = useState(0)
+  const { feed: notificationFeed, observeOpenOrders } = useNotificationFeed(meuId)
   const [agendaPendentes, setAgendaPendentes] = useState(0)
   const [agendaConfirmados, setAgendaConfirmados] = useState(0)
   const [agendaRecusados, setAgendaRecusados] = useState(0)
@@ -1770,88 +1770,19 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
   }, [openPerfil, meuId, meuUserProfile, usersObj])
 
   useEffect(() => {
-    notificacoesInicializadasRef.current = false
-    notificacoesVistasRef.current = new Set()
-  }, [meuId])
-
-  const notificacoesAtivas = meuUserProfile?.profile?.notificacoes !== false
-
-  useEffect(() => {
-    setNotificacoesNaoLidas(0)
-    if (!meuId) {
-      navigator.clearAppBadge?.().catch?.(() => {})
-      return
-    }
-    const effectUid = meuId
-    let active = true
-    if (!notificacoesAtivas) {
-      setNotificacoesNaoLidas(0)
-      navigator.clearAppBadge?.().catch?.(() => {})
-      return
-    }
-
-    let rawLegacy = {}
-    let rawModern = {}
-    const emitLista = () => {
-      if (!active || auth.currentUser?.uid !== effectUid) return
-      const merged = new Map()
-      const add = (id, n) => {
-        if (!n || typeof n !== 'object') return
-        const eventKey = String(
-          n.eventId ||
-          n.id ||
-          `${n.tipo || ''}|${n.pedidoId || n.privateRequestId || n.conversaId || ''}|${n.fromUid || n.autor?.id || ''}|${n.mensagem || n.titulo || ''}`
-        )
-        const current = merged.get(eventKey) || {}
-        const read = current.lida === true || current.read === true || n.lida === true || n.read === true
-        merged.set(eventKey, { ...current, ...n, id: eventKey, eventId: n.eventId || current.eventId || '', lida: read, read })
+    const merged = new Map()
+    if (notificationFeed.uid && notificationFeed.preferences?.enabled !== false) {
+      for (const [id, item] of [...notificationFeed.legacy.slice(-20), ...notificationFeed.modern.slice(-20)]) {
+        if (!item || typeof item !== 'object') continue
+        const key = item.eventId || item.id || id
+        merged.set(key, merged.get(key) || item.lida === true || item.read === true)
       }
-      Object.entries(rawLegacy || {}).forEach(([id, n]) => add(id, n))
-      Object.entries(rawModern || {}).forEach(([id, n]) => add(id, n))
-      const lista = Array.from(merged.values())
-        .sort((a, b) => Number(b?.criadoEm || 0) - Number(a?.criadoEm || 0))
-
-      const unreadCount = lista.filter((n) => n?.lida !== true && n?.read !== true).length
-      setNotificacoesNaoLidas(unreadCount)
-      if (unreadCount > 0) navigator.setAppBadge?.(unreadCount).catch?.(() => {})
-      else navigator.clearAppBadge?.().catch?.(() => {})
-
-      if (!notificacoesInicializadasRef.current) {
-        lista.forEach((n) => notificacoesVistasRef.current.add(n.id))
-        notificacoesInicializadasRef.current = true
-        return
-      }
-
-      const nova = lista.find((n) => {
-        if (!n?.id || notificacoesVistasRef.current.has(n.id)) return false
-        if (n?.lida === true || n?.read === true) return false
-        if (n?.tipo === 'corre_aceito') return false
-        if (n?.autor?.id && String(n.autor.id) === String(meuId)) return false
-        return true
-      })
-
-      if (!nova) return
-
-      notificacoesVistasRef.current.add(nova.id)
-
     }
-
-    const offLegacy = onValue(query(ref(database, `notificacoes/${effectUid}`), limitToLast(20)), (snap) => {
-      rawLegacy = snap.val() || {}
-      emitLista()
-    })
-
-    const offModern = onValue(query(ref(database, `notifications/${effectUid}`), limitToLast(20)), (snap) => {
-      rawModern = snap.val() || {}
-      emitLista()
-    })
-
-    return () => {
-      active = false
-      offLegacy()
-      offModern()
-    }
-  }, [meuId, notificacoesAtivas])
+    const unreadCount = Array.from(merged.values()).filter((read) => !read).length
+    setNotificacoesNaoLidas(unreadCount)
+    if (unreadCount) navigator.setAppBadge?.(unreadCount).catch?.(() => {})
+    else navigator.clearAppBadge?.().catch?.(() => {})
+  }, [notificationFeed])
 
   /* =======================
      modoApp (prioriza initialMode)
@@ -3026,6 +2957,19 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
       }))
       .sort((a, b) => comparePedidosDisponiveis(a, b, meuUserNode, pedidosFreshnessNow))
   }, [corres, pedidosParticipantes, filtro, buscaTerm, meuId, categoriaFiltro, isProfissional, meuUserNode, pedidosFreshnessNow])
+
+  const watchOpenOrders = authReady && meuId && notificationFeed.uid === meuId
+    && modoApp === 'corre' && tab === 'corre' && filtro === 'abertos' && !loadingPedidos && !erroPedidos
+
+  useEffect(() => {
+    if (!watchOpenOrders) return undefined
+    return () => observeOpenOrders(meuId, null)
+  }, [meuId, observeOpenOrders, watchOpenOrders])
+
+  useEffect(() => {
+    if (!watchOpenOrders) return
+    observeOpenOrders(meuId, corres, new Set(corresFiltrados.map((pedido) => pedido.id)))
+  }, [corres, corresFiltrados, meuId, observeOpenOrders, watchOpenOrders])
 
   useEffect(() => {
     if (!DEBUG_PUBLIC_REQUESTS || !authReady || !meuId) return

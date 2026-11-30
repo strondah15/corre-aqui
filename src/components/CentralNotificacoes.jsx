@@ -3,8 +3,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
 import { database } from '@/lib/firebase'
-import { limitToLast, onValue, query, ref, update } from '@/lib/firebaseDebug'
+import { onValue, ref, update } from '@/lib/firebaseDebug'
 import { ListPanelSkeleton } from '@/components/LoadingSkeletons'
+import { notificationFeedWindow, useNotificationFeed } from '@/components/NotificationFeedProvider'
 
 function getMs(v) {
   if (!v) return 0
@@ -121,7 +122,9 @@ function tipoInfo(tipo) {
   if (t === 'agendamento_aceito') return { icon: '✓', label: 'Agendamento confirmado', tone: 'blue' }
   if (t.includes('horario') || t.includes('horário')) return { icon: '◷', label: 'Novo horário sugerido', tone: 'purple' }
   if (t === 'atendimento_iniciado') return { icon: '▶', label: 'Atendimento iniciado', tone: 'emerald' }
-  if (t === 'mensagem_chat') return { icon: '◦', label: 'Nova mensagem', tone: 'blue' }
+  if (t === 'mensagem_chat' || t === 'nova_mensagem') return { icon: '◦', label: 'Nova mensagem', tone: 'blue' }
+  if (t === 'proposta_enviada') return { icon: '▣', label: 'Nova proposta', tone: 'blue' }
+  if (t === 'proposta_aceita') return { icon: '✓', label: 'Proposta aceita', tone: 'emerald' }
   if (t === 'chamar_atencao_chat') return { icon: '!', label: 'Chamar atenção', tone: 'amber' }
   if (t === 'servico_concluido' || t === 'atendimento_finalizado') return { icon: '✓', label: 'Atendimento concluído', tone: 'blue' }
   if (t === 'avaliacao_recebida') return { icon: '★', label: 'Nova avaliação', tone: 'amber' }
@@ -311,78 +314,19 @@ export default function CentralNotificacoes({
   limit = 80,
   compact = false,
 }) {
-  const [notificacoes, setNotificacoes] = useState([])
   const [filtro, setFiltro] = useState('todas')
   const [actorProfiles, setActorProfiles] = useState({})
-  const [sourceStatus, setSourceStatus] = useState({ uid: '', legacy: 'loading', modern: 'loading' })
-  const currentSourceStatus = sourceStatus.uid === String(meuId || '')
-    ? sourceStatus
-    : { uid: String(meuId || ''), legacy: 'loading', modern: 'loading' }
+  const { feed } = useNotificationFeed(String(meuId || ''))
+  const notificacoes = useMemo(() => {
+    const size = Math.max(20, Number(limit || 80))
+    return mergeNotificationSources(notificationFeedWindow(feed.legacy, size), notificationFeedWindow(feed.modern, size))
+  }, [feed.legacy, feed.modern, limit])
   const notificationsLoading = notificacoes.length === 0
-    && (currentSourceStatus.legacy === 'loading' || currentSourceStatus.modern === 'loading')
-  const sourceErrorCount = [currentSourceStatus.legacy, currentSourceStatus.modern]
+    && Boolean(meuId) && (feed.legacyStatus === 'loading' || feed.modernStatus === 'loading')
+  const sourceErrorCount = [feed.legacyStatus, feed.modernStatus]
     .filter((status) => status === 'error').length
 
-  useEffect(() => {
-    const effectUid = String(meuId || '')
-    if (!meuId) {
-      setNotificacoes([])
-      setActorProfiles({})
-      setSourceStatus({ uid: '', legacy: 'ready', modern: 'ready' })
-      return undefined
-    }
-
-    let active = true
-    let rawLegacy = {}
-    let rawModern = {}
-    setNotificacoes([])
-    setActorProfiles({})
-    setSourceStatus({ uid: effectUid, legacy: 'loading', modern: 'loading' })
-    const emitLista = () => {
-      if (!active) return
-      setNotificacoes(mergeNotificationSources(rawLegacy, rawModern))
-    }
-    const markSource = (source, status) => {
-      if (!active) return
-      setSourceStatus((current) => (
-        current.uid === effectUid ? { ...current, [source]: status } : current
-      ))
-    }
-
-    const nLimit = Math.max(20, Number(limit || 80))
-    const offLegacy = onValue(
-      query(ref(database, `notificacoes/${meuId}`), limitToLast(nLimit)),
-      (snap) => {
-        rawLegacy = snap.val() || {}
-        emitLista()
-        markSource('legacy', 'ready')
-      },
-      () => {
-        rawLegacy = {}
-        emitLista()
-        markSource('legacy', 'error')
-      }
-    )
-    const offModern = onValue(
-      query(ref(database, `notifications/${meuId}`), limitToLast(nLimit)),
-      (snap) => {
-        rawModern = snap.val() || {}
-        emitLista()
-        markSource('modern', 'ready')
-      },
-      () => {
-        rawModern = {}
-        emitLista()
-        markSource('modern', 'error')
-      }
-    )
-
-    return () => {
-      active = false
-      offLegacy()
-      offModern()
-    }
-  }, [meuId, limit])
+  useEffect(() => { setActorProfiles({}) }, [meuId])
 
   const actorIds = useMemo(
     () =>

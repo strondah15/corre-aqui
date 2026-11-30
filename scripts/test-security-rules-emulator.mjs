@@ -40,6 +40,7 @@ import {
 } from '../src/lib/pushDeviceRegistryServer.js'
 import { changeAttendanceNegotiation } from '../src/lib/attendanceNegotiationServer.js'
 import { attendanceEarning } from '../src/lib/attendanceEarnings.js'
+import { storeAttendanceProposalNotification } from '../src/lib/attendanceProposalNotifications.js'
 
 const PROJECT_ID = 'demo-corre-aqui-security'
 const rawHost = String(process.env.FIREBASE_DATABASE_EMULATOR_HOST || '')
@@ -996,6 +997,32 @@ try {
   const concurrentAcceptances = await Promise.all([changePrice(CLIENT, accept), changePrice(CLIENT, accept)])
   assert.deepEqual(concurrentAcceptances.map((result) => result.duplicate).sort(), [false, true])
   assert.equal(concurrentAcceptances[0].negotiation.revisao, 2)
+  const proposalWrites = await Promise.all(concurrentAcceptances.map((result) =>
+    storeAttendanceProposalNotification(adminDatabase, accept, result.negotiation),
+  ))
+  assert.deepEqual(proposalWrites.sort(), [false, true])
+  const professionalNotices = (await adminDatabase.ref(`notifications/${WORKER}`).get()).val()
+  const savedProposals = Object.entries(professionalNotices).filter(([, item]) =>
+    item.tipo === 'proposta_aceita' && item.proposalId === winningOffer.proposalId,
+  )
+  assert.equal(savedProposals.length, 1)
+  const [proposalNoticeId, proposalNotice] = savedProposals[0]
+  assert.equal(proposalNotice.action.screen, 'chat')
+  assert.equal(proposalNotice.fromUid, CLIENT)
+  assert.equal(proposalNotice.toUid, WORKER)
+  assert.equal(proposalNotice.criadoEm, concurrentAcceptances[0].negotiation.propostas[winningOffer.proposalId].respondidaEm)
+  const proposalNoticePath = `notifications/${WORKER}/${proposalNoticeId}`
+  await assertFails(get(ref(outsiderDb, proposalNoticePath)))
+  await assertFails(set(ref(clientDb, `notifications/${WORKER}/forged-proposal`), { ...proposalNotice, id: 'forged-proposal', eventId: 'forged-proposal' }))
+  await adminDatabase.ref(proposalNoticePath).child('read').set(true)
+  assert.equal(await storeAttendanceProposalNotification(adminDatabase, accept, concurrentAcceptances[0].negotiation), false)
+  assert.equal((await adminDatabase.ref(proposalNoticePath).get()).val().read, true)
+
+  const soundPreferencePath = `users/${WORKER}/settings/ui/notificationSoundEnabled`
+  await assertSucceeds(set(ref(workerDb, soundPreferencePath), false))
+  await assertFails(set(ref(outsiderDb, soundPreferencePath), true))
+  await assertFails(get(ref(outsiderDb, soundPreferencePath)))
+  assert.equal((await assertSucceeds(get(ref(workerDb, soundPreferencePath)))).val(), false)
   assert.equal(attendanceEarning((await adminDatabase.ref('pedidos/order-flow').get()).val(), 'pedido').amountCents, winningOffer.amountCents)
   const amendment = offer('price_proposal_update_A', 15000, { expectedRevision: 2 })
   await changePrice(WORKER, amendment)

@@ -2,6 +2,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import PWARegister from "@/components/PWARegister";
 import HideNextDevIndicatorMobile from "@/components/HideNextDevIndicatorMobile";
 import EventNotificationHost from "@/components/EventNotificationHost";
+import NotificationFeedProvider from "@/components/NotificationFeedProvider";
 import SubscriptionPaywallHost from "@/components/SubscriptionPaywallHost";
 import { TutorialProvider } from "@/components/tutorial/TutorialProvider";
 import "./globals.css";
@@ -107,12 +108,14 @@ export default function RootLayout({ children }) {
           text-slate-900
         `}
       >
-        <PWARegister />
-        <HideNextDevIndicatorMobile />
-        <TutorialProvider>
-          {children}
-        </TutorialProvider>
-        <EventNotificationHost />
+        <NotificationFeedProvider>
+          <PWARegister />
+          <HideNextDevIndicatorMobile />
+          <TutorialProvider>
+            {children}
+          </TutorialProvider>
+          <EventNotificationHost />
+        </NotificationFeedProvider>
         <SubscriptionPaywallHost />
         <div id="modal-root" />
       </body>

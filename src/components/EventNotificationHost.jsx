@@ -3,9 +3,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { usePathname, useRouter } from 'next/navigation'
-import { onAuthStateChanged } from 'firebase/auth'
-import { get, limitToLast, onValue, query, ref, update } from '@/lib/firebaseDebug'
+import { get, ref, update } from '@/lib/firebaseDebug'
 import { auth, database } from '@/lib/firebase'
+import { notificationFeedWindow, useNotificationFeed } from '@/components/NotificationFeedProvider'
 import {
   EVENT_NOTIFICATION_TYPES,
   formatEventSchedule,
@@ -213,46 +213,15 @@ export default function EventNotificationHost() {
   const router = useRouter()
   const pathname = usePathname()
   const navigationLockRef = useRef('')
-  const [uid, setUid] = useState('')
-  const [roots, setRoots] = useState({ uid: '', modern: {}, legacy: {} })
+  const { feed } = useNotificationFeed()
+  const { uid, modern, legacy } = feed
   const [dismissed, setDismissed] = useState(() => new Set())
   const [source, setSource] = useState(null)
 
-  useEffect(() => onAuthStateChanged(auth, (user) => setUid(user?.uid || '')), [])
-
-  useEffect(() => {
-    const effectUid = uid
-    let active = true
-    setRoots({ uid: effectUid, modern: {}, legacy: {} })
-    setDismissed(new Set())
-    if (!effectUid) return undefined
-
-    const onError = (error) => {
-      if (active && auth.currentUser?.uid === effectUid) {
-        logEventNotificationError('[EVENT NOTIFICATION] falha ao ouvir notificações:', error)
-      }
-    }
-    const modernRef = query(ref(database, `notifications/${effectUid}`), limitToLast(40))
-    const legacyRef = query(ref(database, `notificacoes/${effectUid}`), limitToLast(40))
-    const offModern = onValue(modernRef, (snapshot) => {
-      if (!active || auth.currentUser?.uid !== effectUid) return
-      setRoots((current) => current.uid === effectUid ? { ...current, modern: snapshot.val() || {} } : current)
-    }, onError)
-    const offLegacy = onValue(legacyRef, (snapshot) => {
-      if (!active || auth.currentUser?.uid !== effectUid) return
-      setRoots((current) => current.uid === effectUid ? { ...current, legacy: snapshot.val() || {} } : current)
-    }, onError)
-
-    return () => {
-      active = false
-      offModern()
-      offLegacy()
-    }
-  }, [uid])
+  useEffect(() => { setDismissed(new Set()) }, [uid])
 
   const notification = useMemo(() => {
-    const currentRoots = roots.uid === uid ? roots : { modern: {}, legacy: {} }
-    return mergeNotificationRoots(uid, currentRoots.modern, currentRoots.legacy)
+    return mergeNotificationRoots(uid, notificationFeedWindow(modern, 40), notificationFeedWindow(legacy, 40))
       .filter((item) => Boolean(getEventSourceId(item)))
       .filter((item) => !item.lida && !item.read && !dismissed.has(item.eventId || item.id))
       .filter((item) => {
@@ -260,7 +229,7 @@ export default function EventNotificationHost() {
         return !item.eventoStatus || ['pendente', 'aguardando'].includes(text(item.eventoStatus).toLowerCase())
       })
       .sort((a, b) => getTimestamp(b) - getTimestamp(a))[0] || null
-  }, [dismissed, roots, uid])
+  }, [dismissed, legacy, modern, uid])
 
   useEffect(() => {
     let active = true

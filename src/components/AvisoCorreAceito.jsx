@@ -61,34 +61,6 @@ function saveFechado(meuId, marker) {
   } catch {}
 }
 
-function tocarAlertaAceite() {
-  try {
-    if (typeof window === 'undefined') return
-    const AudioContext = window.AudioContext || window.webkitAudioContext
-    if (!AudioContext) return
-
-    const ctx = new AudioContext()
-    const gain = ctx.createGain()
-    gain.gain.value = 0.03
-    gain.connect(ctx.destination)
-
-    const play = (freq, start, duration) => {
-      const osc = ctx.createOscillator()
-      osc.type = 'sine'
-      osc.frequency.value = freq
-      osc.connect(gain)
-      osc.start(ctx.currentTime + start)
-      osc.stop(ctx.currentTime + start + duration)
-    }
-
-    play(660, 0, 0.1)
-    play(880, 0.13, 0.12)
-    play(1100, 0.29, 0.16)
-
-    setTimeout(() => ctx.close?.(), 800)
-  } catch {}
-}
-
 function vibrarAceite() {
   try {
     if (typeof navigator !== 'undefined' && navigator.vibrate) {
@@ -175,7 +147,6 @@ export default function AvisoCorreAceito({
       message: `${pedidoAceito?.aceite?.nome || 'Alguém'} aceitou "${pedidoAceito?.titulo || 'seu pedido'}" · ${horarioAceite}.`,
     })
 
-    tocarAlertaAceite()
     vibrarAceite()
 
   }, [pedidoAceito, markerAtual, ultimoToast, showToast])

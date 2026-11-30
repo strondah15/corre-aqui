@@ -9,12 +9,16 @@ const [
   noticesSource,
   mapSource,
   panelSource,
+  feedSource,
+  eventHostSource,
 ] = await Promise.all([
   read('../src/components/CorreCommunicationCenter.jsx'),
   read('../src/components/ListaConversas.jsx'),
   read('../src/components/CentralNotificacoes.jsx'),
   read('../src/components/Mapadinamico.jsx'),
   read('../src/components/CorrePainelPage.jsx'),
+  read('../src/components/NotificationFeedProvider.jsx'),
+  read('../src/components/EventNotificationHost.jsx'),
 ])
 
 assert.match(centerSource, /initialTab = 'conversations'/, 'a central abre inicialmente em Conversas')
@@ -47,8 +51,13 @@ assert.match(noticesSource, /if \(compact\)/, 'avisos possuem apresentação com
 assert.match(noticesSource, /onUnreadCountChange\?\.\(naoLidas\)/, 'total de avisos não lidos é reportado à central')
 assert.match(noticesSource, /onClick=\{\(\) => abrir\(n\)\}/, 'linha compacta preserva acesso ao conteúdo completo')
 assert.match(noticesSource, /onClick=\{\(\) => marcarLida\(n\)\}/, 'marcação individual de aviso foi preservada')
-assert.match(noticesSource, /const offLegacy = onValue/, 'listener legado de avisos foi preservado')
-assert.match(noticesSource, /const offModern = onValue/, 'listener moderno de avisos foi preservado')
+assert.match(feedSource, /const offLegacy = subscribeRoot\('legacy', 'notificacoes'\)/, 'listener legado compartilhado')
+assert.match(feedSource, /const offModern = subscribeRoot\('modern', 'notifications'\)/, 'listener moderno compartilhado')
+assert.match(feedSource, /offLegacy\(\)[\s\S]*offModern\(\)/, 'troca de conta encerra os dois listeners')
+for (const source of [noticesSource, mapSource, eventHostSource]) {
+  assert.match(source, /useNotificationFeed\(/, 'consumidor reutiliza o feed')
+  assert.doesNotMatch(source, /query\(ref\(database, `(?:notifications|notificacoes)\//, 'consumidor não reinstala uma assinatura do feed')
+}
 assert.match(noticesSource, /Tudo em dia/, 'estado vazio de Avisos é explícito')
 assert.match(noticesSource, /bg-white text-slate-950/, 'linhas de Avisos usam fundo claro e texto legível')
 

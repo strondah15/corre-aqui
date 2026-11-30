@@ -7,6 +7,7 @@ import { onAuthStateChanged } from 'firebase/auth'
 import { auth, database } from '@/lib/firebase'
 import { get, ref, update } from '@/lib/firebaseDebug'
 import InstallAppBanner from '@/components/InstallAppBanner'
+import { useNotificationFeed } from '@/components/NotificationFeedProvider'
 import {
   ativarPushNotifications,
   getPushCapabilities,
@@ -93,6 +94,7 @@ function consumeOpenedPushEventId() {
 }
 
 export default function PWARegister() {
+  const { isActiveChat } = useNotificationFeed()
   const router = useRouter()
   const [foregroundToast, setForegroundToast] = useState(null)
   const [pushPrompt, setPushPrompt] = useState(null)
@@ -102,7 +104,6 @@ export default function PWARegister() {
   const toastTimer = useRef(null)
   const lastPush = useRef({ key: '', at: 0 })
   const currentUid = useRef('')
-  const activeChatId = useRef('')
   const pushActivationId = useRef(0)
 
   useEffect(() => {
@@ -211,18 +212,12 @@ export default function PWARegister() {
       setPushPromptError('')
     }
 
-    const setActiveChat = (event) => {
-      activeChatId.current = event?.detail?.active === false ? '' : String(event?.detail?.pedidoId || '')
-    }
-
     window.addEventListener('correaqui:pedido-confirmado', requestContextualPrompt)
     window.addEventListener('correaqui:push-context', requestContextualPrompt)
-    window.addEventListener('correaqui:active-chat', setActiveChat)
     return () => {
       window.clearTimeout(promptTimer)
       window.removeEventListener('correaqui:pedido-confirmado', requestContextualPrompt)
       window.removeEventListener('correaqui:push-context', requestContextualPrompt)
-      window.removeEventListener('correaqui:active-chat', setActiveChat)
     }
   }, [pushPrompt])
 
@@ -234,10 +229,11 @@ export default function PWARegister() {
     let unsubscribe = () => {}
 
     onForegroundPush((payload) => {
-      if (!active) return
+      if (!active || !currentUid.current || auth.currentUser?.uid !== currentUid.current) return
 
       const notification = payload?.notification || {}
       const data = payload?.data || {}
+      if (data.toUid && data.toUid !== currentUid.current) return
       const title = notification.title || data.title || 'Corre Aqui'
       const body = notification.body || data.body || data.message || ''
       const type = String(data.type || data.tipo || '').toLowerCase()
@@ -250,7 +246,7 @@ export default function PWARegister() {
       if (duplicated) return
       lastPush.current = { key, at: now }
       if (ESSENTIAL_FOREGROUND_TYPES.has(type) && data.eventId) return
-      if ((type === 'nova_mensagem' || type === 'mensagem_chat') && pedidoId && activeChatId.current === pedidoId) return
+      if ((type === 'nova_mensagem' || type === 'mensagem_chat') && isActiveChat(pedidoId)) return
 
       if (toastTimer.current) window.clearTimeout(toastTimer.current)
       setForegroundToast({
@@ -275,7 +271,7 @@ export default function PWARegister() {
       unsubscribe()
       if (toastTimer.current) window.clearTimeout(toastTimer.current)
     }
-  }, [])
+  }, [isActiveChat])
 
   const closeToast = () => {
     if (toastTimer.current) window.clearTimeout(toastTimer.current)
