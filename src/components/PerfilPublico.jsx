@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react'
 import { getCategoryById } from '@/constants/categories'
 import { getProfessionDisplayName, normalizeProfessionSearchText } from '@/constants/professions'
 import { buildProfessionalReputation } from '@/lib/professionalReputation'
+import { FavoriteProfileButton } from '@/components/AccountScreens'
 import ProfessionalReputationSummary from './ProfessionalReputationSummary'
 import ModalAgenda from './ModalAgenda'
 import usePublicProfessionalServices from '@/hooks/usePublicProfessionalServices'
@@ -495,6 +496,7 @@ export default function PerfilPublico({ user, viewerUser, onClose, onPedirServic
             </button>
             <div className="text-sm font-black text-slate-950">{dados.isCorre && !dados.isProfissional ? 'Ficha do corre' : 'Ficha do profissional'}</div>
             <div className="flex items-center gap-1">
+              <FavoriteProfileButton uid={viewerUser?.uid} target={targetUid} />
               <button
                 type="button"
                 onClick={compartilharPerfil}

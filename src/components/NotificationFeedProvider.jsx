@@ -156,7 +156,7 @@ export default function NotificationFeedProvider({ children }) {
     }
   }, [])
 
-  const changeSound = useCallback((enabled) => changeAudioPreference('notificationSoundEnabled', enabled), [changeAudioPreference])
+  const changeSound = useCallback((enabled, uid) => changeAudioPreference('notificationSoundEnabled', enabled, uid), [changeAudioPreference])
   const changeChatEffects = useCallback((uid, enabled) => changeAudioPreference('chatEffectsEnabled', enabled, uid), [changeAudioPreference])
   const previewSound = useCallback(async () => runtimeRef.current?.sound.preview() ?? false, [])
   const isActiveChat = useCallback((id) => Boolean(id && (mentionsChat.current || currentChatId()) === id), [])

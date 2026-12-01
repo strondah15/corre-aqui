@@ -3,13 +3,14 @@ import { readFile } from 'node:fs/promises'
 import { registerHooks } from 'node:module'
 
 const source = async (path) => readFile(new URL(path, import.meta.url), 'utf8')
-const [logout, drawer, map, presence, profile, cadastro] = await Promise.all([
+const [logout, drawer, map, presence, profile, cadastro, settings] = await Promise.all([
   source('../src/lib/sessionLogout.js'),
   source('../src/components/PerfilDrawer.jsx'),
   source('../src/components/Mapadinamico.jsx'),
   source('../src/lib/presence.js'),
   source('../src/components/Perfil.jsx'),
   source('../src/app/cadastro/page.jsx'),
+  source('../src/components/AccountSettings.jsx'),
 ])
 
 assert.match(logout, /publicAvailability\/\$\{currentUid\}/, 'remove disponibilidade publica do proprio UID')
@@ -22,14 +23,14 @@ assert.ok(logout.indexOf('await signOut(auth)') < logout.indexOf('clearSessionLo
 assert.doesNotMatch(logout, /localStorage\.clear|sessionStorage\.clear/, 'logout nao apaga preferencias gerais do dispositivo')
 assert.doesNotMatch(logout, /`(?:users|userPrivate|pedidos|conversas|publicProfiles)\//, 'logout nao apaga dados persistentes da conta')
 
-assert.match(drawer, />Sair da conta<\//, 'acao aparece em Configuracoes')
+assert.match(settings, /title="Sair da conta"[^\n]*onClick=\{onLogout\}/, 'Configurações abre a confirmação de saída')
 assert.match(drawer, /Sair da conta\?/, 'confirmacao tem titulo solicitado')
 assert.match(drawer, /precisar&aacute; entrar novamente para acessar o Corre Aqui/, 'confirmacao explica novo login')
 assert.match(drawer, />\s*Cancelar\s*<\//, 'modal oferece Cancelar')
 assert.match(drawer, /logoutSubmitting \? "Saindo\.\.\." : "Sair"/, 'modal oferece Sair com estado de progresso')
 assert.match(drawer, /role="alertdialog"/)
 assert.match(drawer, /aria-modal="true"/)
-assert.match(drawer, /sm:w-auto sm:min-w-64/, 'acao e visivel no mobile sem virar botao gigante no desktop')
+assert.match(drawer, /role="alertdialog"[\s\S]{0,250}max-w-sm/, 'confirmação mantém largura limitada no desktop')
 assert.doesNotMatch(drawer, /Deseja realmente sair da sua conta/, 'logout nao usa a confirmacao nativa antiga')
 assert.match(drawer, /logoutFirebaseSession/)
 assert.ok(cadastro.includes('await logoutFirebaseSession({ auth, database, uid'))

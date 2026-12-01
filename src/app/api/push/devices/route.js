@@ -9,6 +9,7 @@ import {
   PushDeviceRegistryError,
   disablePushDevice,
   getPushDeviceState,
+  listRegisteredPushDevices,
   registerPushDevice,
 } from '@/lib/pushDeviceRegistryServer'
 
@@ -95,7 +96,9 @@ export async function GET(request) {
   try {
     assertFeatureEnabled()
     const uid = await authenticatedUid(request)
-    const deviceId = new URL(request.url).searchParams.get('deviceId') || ''
+    const params = new URL(request.url).searchParams
+    if (params.get('list') === 'true') return success(await listRegisteredPushDevices({ database: getFirebaseAdminDatabase(), uid }))
+    const deviceId = params.get('deviceId') || ''
     return success(await getPushDeviceState({
       database: getFirebaseAdminDatabase(),
       uid,

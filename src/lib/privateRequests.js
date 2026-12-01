@@ -23,8 +23,11 @@ function createAgendaInternalError(code, message) {
 }
 
 function createPrivateRequestUserError(cause) {
-  const error = new Error(PRIVATE_REQUEST_USER_ERROR)
-  error.code = cause?.code || 'agenda/create-failed'
+  const code = cause?.code || 'agenda/create-failed'
+  const error = new Error(code === 'professional_work_paused'
+    ? 'Este profissional pausou os atendimentos imediatos. Confira a agenda para solicitar outro horário.'
+    : PRIVATE_REQUEST_USER_ERROR)
+  error.code = code
   return error
 }
 

@@ -69,6 +69,8 @@ import { summarizeAttendanceEarnings } from '@/lib/attendanceEarnings'
 import { formatServicePriceCents } from '@/lib/servicePricing'
 import { useActiveAttendancePricing, useAttendanceEarnings } from '@/hooks/useAttendancePricing'
 import { useNotificationFeed } from '@/components/NotificationFeedProvider'
+import { AccountProfileMenu } from '@/components/AccountNavigation'
+import { acceptsImmediateWork } from '@/lib/accountPreferences'
 import AttendanceEarningsPanel from '@/components/AttendanceEarningsPanel'
 
 import StatusFluxoServico from '@/components/StatusFluxoServico'
@@ -1265,123 +1267,6 @@ function GlobalProfileFab({ fotoURL, avatarEmoji, iniciais, count = 0, onClick, 
   )
 }
 
-function ProfileMenuRow({ icon, label, count = 0, onClick }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="flex h-12 w-full items-center gap-3 rounded-2xl px-3 text-left text-sm font-bold text-slate-100 transition hover:bg-white/[0.08] active:scale-[0.99]"
-    >
-      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-white/10 text-base">{icon}</span>
-      <span className="min-w-0 flex-1 truncate">{label}</span>
-      {count > 0 ? (
-        <span className="grid h-5 min-w-5 place-items-center rounded-full bg-rose-500 px-1 text-[10px] font-black text-white">
-          {count > 99 ? '99+' : count}
-        </span>
-      ) : null}
-      <span className="text-lg text-slate-400">›</span>
-    </button>
-  )
-}
-
-function GlobalProfileMenu({
-  open,
-  onClose,
-  nome,
-  fotoURL,
-  avatarEmoji,
-  iniciais,
-  nota,
-  avaliacoes,
-  emServico,
-  clientePedidosCount,
-  unreadInbox,
-  problemasCount,
-  onDados,
-  onEnderecos,
-  onHistorico,
-  onFavoritos,
-  onAvaliacoesCliente,
-  onPerfilProfissional,
-  onPortfolio,
-  onAgenda,
-  onGanhos,
-  onAvaliacoesRecebidas,
-  onConfiguracoes,
-  onAjuda,
-}) {
-  if (!open) return null
-
-  return (
-    <div className="fixed inset-0 z-[100002] bg-slate-950/58 px-3 py-4 backdrop-blur-sm" onClick={onClose}>
-      <div
-        className="ml-auto flex h-full w-full max-w-[390px] flex-col overflow-hidden rounded-[28px] border border-white/10 bg-[#0b1628] text-white shadow-[0_30px_100px_rgba(2,6,23,0.55)]"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-4">
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="grid h-16 w-16 shrink-0 place-items-center overflow-hidden rounded-full border-2 border-[#ffd91a] bg-white text-lg font-black text-blue-700">
-              {fotoURL ? (
-                <span className="h-full w-full bg-cover bg-center" style={{ backgroundImage: `url(${fotoURL})` }} />
-              ) : avatarEmoji ? (
-                <span>{avatarEmoji}</span>
-              ) : (
-                <span>{iniciais}</span>
-              )}
-            </div>
-            <div className="min-w-0">
-              <div className="truncate text-lg font-black">{nome || 'Corre Aqui'}</div>
-              <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs font-black">
-                <span className="rounded-full bg-[#ffd91a] px-2 py-1 text-blue-950">
-                  {nota > 0 ? `★ ${nota.toFixed(1)}` : 'Novo'}
-                  {avaliacoes ? ` (${avaliacoes})` : ''}
-                </span>
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/14 px-2 py-1 text-emerald-300">
-                  <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                  {emServico ? 'Em serviço' : 'Online'}
-                </span>
-              </div>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl border border-white/10 bg-white/8 text-lg font-black transition hover:bg-white/12"
-            aria-label="Fechar menu"
-          >
-            ×
-          </button>
-        </div>
-
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
-          <section className="rounded-[22px] border border-white/8 bg-white/[0.045] p-2">
-            <div className="px-3 pb-1 pt-2 text-xs font-black uppercase tracking-[0.14em] text-violet-300">Minha conta cliente</div>
-            <ProfileMenuRow icon="👤" label="Dados pessoais" onClick={onDados} />
-            <ProfileMenuRow icon="📍" label="Endereços" onClick={onEnderecos} />
-            <ProfileMenuRow icon="🧾" label="Histórico de pedidos" count={clientePedidosCount} onClick={onHistorico} />
-            <ProfileMenuRow icon="♥" label="Favoritos" onClick={onFavoritos} />
-            <ProfileMenuRow icon="★" label="Avaliações como cliente" onClick={onAvaliacoesCliente} />
-          </section>
-
-          <section className="rounded-[22px] border border-white/8 bg-white/[0.045] p-2">
-            <div className="px-3 pb-1 pt-2 text-xs font-black uppercase tracking-[0.14em] text-cyan-300">Área profissional</div>
-            <ProfileMenuRow icon="👤" label="Meu perfil profissional" onClick={onPerfilProfissional} />
-            <ProfileMenuRow icon="💼" label="Portfólio de serviços" onClick={onPortfolio} />
-            <ProfileMenuRow icon="📅" label="Agenda" onClick={onAgenda} />
-            <ProfileMenuRow icon="💰" label="Ganhos" onClick={onGanhos} />
-            <ProfileMenuRow icon="★" label="Avaliações recebidas" onClick={onAvaliacoesRecebidas} />
-          </section>
-
-          <section className="rounded-[22px] border border-white/8 bg-white/[0.045] p-2">
-            <ProfileMenuRow icon="⚙" label="Configurações" count={problemasCount} onClick={onConfiguracoes} />
-            <ProfileMenuRow icon="?" label="Ajuda e suporte" count={unreadInbox} onClick={onAjuda} />
-          </section>
-        </div>
-      </div>
-    </div>
-  )
-}
-
 export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {}) {
   const router = useRouter()
   const [tab, setTab] = useState('corre') // corre | inbox | agenda
@@ -1393,6 +1278,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
   const [openProfileMenu, setOpenProfileMenu] = useState(false)
   const [perfilInitialTab, setPerfilInitialTab] = useState('config')
   const [perfilInitialProfSection, setPerfilInitialProfSection] = useState('')
+  const profileReturnMenuRef = useRef(false)
   const [meuNome, setMeuNome] = useState('')
   const [meuId, setMeuId] = useState('')
   const [authReady, setAuthReady] = useState(false)
@@ -2968,8 +2854,9 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
 
   useEffect(() => {
     if (!watchOpenOrders) return
-    observeOpenOrders(meuId, corres, new Set(corresFiltrados.map((pedido) => pedido.id)))
-  }, [corres, corresFiltrados, meuId, observeOpenOrders, watchOpenOrders])
+    const eligible = acceptsImmediateWork(meuUserProfile) ? corresFiltrados : []
+    observeOpenOrders(meuId, corres, new Set(eligible.map((pedido) => pedido.id)))
+  }, [corres, corresFiltrados, meuId, meuUserProfile, observeOpenOrders, watchOpenOrders])
 
   useEffect(() => {
     if (!DEBUG_PUBLIC_REQUESTS || !authReady || !meuId) return
@@ -3944,6 +3831,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
   const abrirPerfilDrawer = useCallback((initialTab = 'config', initialProfSection = '', options = {}) => {
     setPerfilInitialTab(initialTab && initialTab !== 'perfil' ? initialTab : 'config')
     setPerfilInitialProfSection(initialProfSection || '')
+    profileReturnMenuRef.current = options.returnToMenu === true
     setOpenProfileMenu(false)
     setOpenPerfil(true)
     if (options?.silentContextualTip !== true && initialTab === 'profissional') {
@@ -3960,15 +3848,6 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
       }
     }
   }, [])
-
-  const abrirRecursoEmBreve = useCallback((title) => {
-    setOpenProfileMenu(false)
-    showToast({
-      type: 'info',
-      title,
-      message: 'Essa área entra na próxima rodada de ajustes.',
-    })
-  }, [showToast])
 
   const abrirPainelCliente = useCallback((painel) => {
     setOpenProfileMenu(false)
@@ -5687,43 +5566,43 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
         />
       ) : null}
 
-      <GlobalProfileMenu
+      <AccountProfileMenu
         open={openProfileMenu}
         onClose={() => setOpenProfileMenu(false)}
-        nome={meuNome}
-        fotoURL={fotoURL}
-        avatarEmoji={avatarEmoji}
-        iniciais={minhasIniciais}
-        nota={Number(profissionalStats?.notaMedia || 0)}
-        avaliacoes={Number(profissionalStats?.avaliacoes || 0)}
-        emServico={tab === 'servico'}
-        clientePedidosCount={clientePedidosCount}
-        unreadInbox={unreadInbox}
-        problemasCount={problemasVisiveisCount}
-        onDados={() => abrirPerfilDrawer('dados')}
-        onEnderecos={() => abrirPerfilDrawer('enderecos')}
-        onHistorico={() => abrirPainelCliente('meusPedidos')}
-        onFavoritos={() => abrirRecursoEmBreve('Favoritos')}
-        onAvaliacoesCliente={() => abrirRecursoEmBreve('Avaliações como cliente')}
-        onPerfilProfissional={() => abrirPerfilDrawer('profissional', 'perfilProfissional')}
-        onPortfolio={() => abrirPerfilDrawer('profissional', 'portfolio')}
-        onAgenda={() => abrirAreaProfissional('agenda')}
-        onGanhos={() => abrirAreaProfissional('ganhos')}
-        onAvaliacoesRecebidas={() => abrirPerfilDrawer('profissional', 'avaliacoes')}
-        onConfiguracoes={() => abrirPerfilDrawer('config')}
-        onAjuda={() => abrirPerfilDrawer('ajuda')}
+        name={meuNome}
+        photo={fotoURL}
+        initials={minhasIniciais}
+        rating={Number(profissionalStats?.notaMedia || 0)}
+        reviewCount={Number(profissionalStats?.avaliacoes || 0)}
+        presence={isOnlineRecente(availabilityProfilesObj?.[meuId], availabilityNow) ? "Online" : ""}
+        counts={{ pedidos: clientePedidosCount, agenda: agendaPendentes }}
+        onNavigate={(key) => {
+          if (key === "pedidos") return abrirPainelCliente("meusPedidos");
+          if (key === "agenda" || key === "ganhos") return abrirAreaProfissional(key);
+          const isWork = ["perfilProfissional", "portfolio", "avaliacoes"].includes(key);
+          abrirPerfilDrawer(isWork ? "profissional" : key, isWork ? key : "", { returnToMenu: true });
+        }}
       />
 
       {openPerfil ? (
         <PerfilDrawer
           open
-          onClose={() => setOpenPerfil(false)}
+          onClose={() => {
+            setOpenPerfil(false);
+            if (profileReturnMenuRef.current && auth.currentUser?.uid === meuId) setOpenProfileMenu(true);
+            profileReturnMenuRef.current = false;
+          }}
           uid={meuId}
           initialTab={perfilInitialTab}
           initialProfSection={perfilInitialProfSection}
+          professionalStats={profissionalStats}
+          onPickFavorite={(favorite) => {
+            setOpenPerfil(false);
+            profileReturnMenuRef.current = false;
+            abrirPerfilCliente(favorite);
+          }}
         />
       ) : null}
-
       {agendaClienteUser ? (
         <ModalAgenda
           open

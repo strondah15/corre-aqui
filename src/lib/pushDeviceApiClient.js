@@ -86,6 +86,9 @@ export function createPushDeviceApiClient({ getCurrentUser, fetchImpl = globalTh
       const query = deviceId ? `?deviceId=${encodeURIComponent(deviceId)}` : ''
       return request(expectedUid, { query })
     },
+    list(expectedUid) {
+      return request(expectedUid, { query: '?list=true' })
+    },
     disable(expectedUid, deviceId) {
       return request(expectedUid, { method: 'DELETE', body: { deviceId } })
     },

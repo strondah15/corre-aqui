@@ -100,9 +100,10 @@ export async function POST(request) {
 
     const database = getCommercialDatabase()
     const now = Date.now()
-    const [{ account, subscription }, profileSnapshot] = await Promise.all([
+    const [{ account, subscription }, profileSnapshot, immediateAvailability] = await Promise.all([
       ensureClientDirectRequestAccess(database, uid, now),
       database.ref(`publicProfiles/${profissionalId}`).get(),
+      tipo === 'agendamento' ? null : database.ref(`users/${profissionalId}/settings/work/acceptNewServices`).get(),
     ])
     const profile = profileSnapshot.val()
     if (!profile || typeof profile !== 'object') {
@@ -110,6 +111,9 @@ export async function POST(request) {
     }
     if (tipo === 'agendamento' && profile?.agendaAberta === false) {
       return NextResponse.json({ ok: false, error: 'professional_agenda_closed' }, { status: 409, headers })
+    }
+    if (immediateAvailability?.val() === false) {
+      return NextResponse.json({ ok: false, error: 'professional_work_paused' }, { status: 409, headers })
     }
 
     const claimedService = body?.servico && typeof body.servico === 'object' ? body.servico : {}

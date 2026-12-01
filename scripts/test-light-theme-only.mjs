@@ -49,7 +49,7 @@ assert.equal(JSON.parse(manifest).theme_color, '#eaf7ff', 'a PWA preserva a cor 
 
 assert.doesNotMatch(profile, /Apar&ecirc;ncia|Escolha o tema|\["escuro",\s*"Escuro"\]/i, 'Configurações não oferece alternância de tema')
 assert.doesNotMatch(profile, /aparencia\s*:/i, 'a preferência de aparência não integra mais estado nem payloads')
-assert.match(profile, /delete dataWithoutPortfolio\.aparencia;/, 'preferência legada é descartada ao carregar o perfil')
+assert.match(profile, /delete savedProfile\.aparencia;/, 'preferência legada é descartada ao carregar o perfil')
 assert.match(profile, /delete profilePublic\.aparencia;/, 'preferência legada não volta a ser gravada pelo salvamento geral')
 
 assert.match(modeGate, /bg-\[#f7fbff\]/, 'a escolha de modo mantém sua composição clara')

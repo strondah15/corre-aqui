@@ -207,6 +207,26 @@ export async function getPushDeviceState({ database, uid, deviceId = '' } = {}) 
   })
 }
 
+export async function listRegisteredPushDevices({ database, uid } = {}) {
+  const safeUid = text(uid, 128)
+  if (!safeUid) throw new PushDeviceRegistryError('push_device_auth_required', 401)
+  const tokens = (await database.ref(`userPrivate/${safeUid}/pushTokens`).get()).val()
+  const devices = new Map()
+  for (const value of Object.values(record(tokens))) {
+    const entry = record(value)
+    if (entry.enabled === false || entry.active === false || !entry.token) continue
+    let deviceId
+    try { deviceId = pushDeviceIdForToken(entry.token) } catch { continue }
+    const agent = text(entry.userAgent).toLowerCase()
+    const label = agent.includes('android') ? 'Android' : /iphone|ipad/.test(agent) ? 'iPhone ou iPad'
+      : agent.includes('windows') ? 'Windows' : agent.includes('macintosh') ? 'Mac' : 'Navegador'
+    const lastSeenAt = Number(entry.lastSeenAt || entry.updatedAt || entry.createdAt) || 0
+    if ((devices.get(deviceId)?.lastSeenAt ?? -1) >= lastSeenAt) continue
+    devices.set(deviceId, { deviceId, label, lastSeenAt, installed: entry.standalone === true })
+  }
+  return { devices: [...devices.values()].sort((a, b) => b.lastSeenAt - a.lastSeenAt).slice(0, 50) }
+}
+
 export async function disablePushDevice({ database, uid, deviceId, now = Date.now() } = {}) {
   const safeUid = text(uid, 128)
   if (!safeUid) throw new PushDeviceRegistryError('push_device_auth_required', 401)
@@ -228,16 +248,17 @@ export async function disablePushDevice({ database, uid, deviceId, now = Date.no
     if (!previous.token) return current
 
     found = true
-    alreadyDisabled = previous.enabled === false || previous.active === false
-    const canonicalDeviceId = previous.deviceId || pushDeviceIdForToken(previous.token)
-    tokens[selectedStorageKey] = {
-      ...previous,
-      schemaVersion: 2,
-      deviceId: canonicalDeviceId,
-      enabled: false,
-      active: false,
-      disabledAt: Number(previous.disabledAt) > 0 ? previous.disabledAt : timestamp,
-      updatedAt: timestamp,
+    alreadyDisabled = true
+    const canonicalDeviceId = pushDeviceIdForToken(previous.token)
+    for (const [key, value] of Object.entries(tokens)) {
+      const entry = record(value)
+      if (entry.token !== previous.token) continue
+      if (entry.enabled !== false && entry.active !== false) alreadyDisabled = false
+      tokens[key] = {
+        ...entry, schemaVersion: 2, deviceId: canonicalDeviceId, enabled: false, active: false,
+        disabledAt: Number(entry.disabledAt) > 0 ? entry.disabledAt : timestamp,
+        updatedAt: timestamp,
+      }
     }
     const activeDeviceCount = enabledTokenCount(tokens)
     return {

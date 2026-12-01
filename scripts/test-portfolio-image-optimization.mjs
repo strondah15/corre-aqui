@@ -458,11 +458,13 @@ assert.equal('portfolio' in strippedProfile.profissional, false, 'perfil profiss
 assert.match(componentSource, /<ProfessionalPortfolioSection/, 'PerfilDrawer usa a interface 2.0')
 assert.match(componentSource, /withoutPortfolioFields\(profileToSave\)/, 'salvamento geral remove campos legados do portfólio')
 assert.doesNotMatch(componentSource, /async function salvarPortfolio|adicionarPortfolioItem|removerPortfolioItem/, 'escritor direto antigo não permanece na interface')
-assert.match(componentSource, /currentProfSection !== "perfilProfissional" && currentProfSection !== "portfolio"/, 'botão global Salvar não aparece na seção de portfólio')
-assert.match(componentSource, /profPortfolio: portfolioSalvo,/, 'dados legados continuam disponíveis somente para indicação segura')
+assert.match(componentSource, /tab === "corre" && \(\s*<div[^>]*><button\s+type="button"\s+onClick=\{\(\) => void salvar\(\)\}/, 'botão global Salvar permanece restrito ao perfil Corre')
+const portfolioMarkup = componentSource.slice(componentSource.indexOf('<ProfessionalPortfolioSection'), componentSource.indexOf('{currentProfSection === "avaliacoes"'))
+assert.doesNotMatch(portfolioMarkup, /void salvar\(\)/, 'portfólio não ganha um botão geral de salvamento')
+assert.match(componentSource, /const portfolio = normalizePortfolio\(resolveUserPortfolioMap\(data\)\)/, 'dados legados continuam disponíveis somente para indicação segura')
 assert.match(
   componentSource,
-  /const dataWithoutPortfolio = withoutPortfolioFields\(data\);[\s\S]*?\.\.\.dataWithoutPortfolio/,
+  /const savedProfile = withoutPortfolioFields\(details\);[\s\S]*?\.\.\.savedProfile/,
   'listener de perfil não reintroduz arrays legados no salvamento geral',
 )
 

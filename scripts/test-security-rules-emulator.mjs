@@ -36,8 +36,11 @@ import {
 import {
   disablePushDevice,
   getPushDeviceState,
+  listRegisteredPushDevices,
   registerPushDevice,
 } from '../src/lib/pushDeviceRegistryServer.js'
+import { acceptsImmediateWork, buildAccountPreferenceUpdates } from '../src/lib/accountPreferences.js'
+import { accountReviewHistory, acknowledgeSupportRequest, createSupportRequest, listSupportRequests } from '../src/lib/accountSupportServer.js'
 import { changeAttendanceNegotiation } from '../src/lib/attendanceNegotiationServer.js'
 import { attendanceEarning } from '../src/lib/attendanceEarnings.js'
 import { storeAttendanceProposalNotification } from '../src/lib/attendanceProposalNotifications.js'
@@ -1416,7 +1419,111 @@ try {
 
   const finalSnapshot = await assertSucceeds(get(ref(clientDb, 'pedidos/order-flow/status')))
   assert.equal(finalSnapshot.val(), 'finalizado')
-  console.log('Firebase Emulator: estados, chat, segurança, recompensas, Portfólio e negociação OK; concorrência, cancelamento e confirmação verificados')
+  const profileOwner = 'account-settings-owner'
+  const profileOwnerDb = testEnv.authenticatedContext(profileOwner).database()
+  const privateAccount = {
+    nome: 'Profissional de exemplo', portfolioSchemaVersion: 2, online: true,
+    profile: { profissional: { whatsapp: '21900000000' } },
+    clientFreeOrderUsed: true,
+  }
+  const publicAccount = {
+    uid: profileOwner, id: profileOwner, nome: 'Profissional de exemplo', cidade: 'Nova Iguaçu',
+    createdAt: baseTime, updatedAt: baseTime, atualizadoEm: baseTime, profileVisible: true,
+    profileStatus: 'active', isProfissional: true, primaryCategoryId: 'reparos',
+    profissional: { ativo: true, titulo: 'Reparos', descricao: '', preco: '', regiao: 'Nova Iguaçu', experiencia: '', statusProfissional: 'disponivel', ocupadoAte: '', agendaAberta: true },
+    agendaAberta: true, portfolioSchemaVersion: 2,
+  }
+  const privateAccountPath = `users/${profileOwner}`
+  const publicAccountPath = `publicProfiles/${profileOwner}`
+  await adminDatabase.ref().update({ [privateAccountPath]: privateAccount, [publicAccountPath]: publicAccount })
+  const setPreference = async (setting, value) => {
+    const [account, profile] = await Promise.all([
+      adminDatabase.ref(privateAccountPath).get(), adminDatabase.ref(publicAccountPath).get(),
+    ])
+    const changes = buildAccountPreferenceUpdates({
+      uid: profileOwner, account: account.val(), publicProfile: profile.val(), setting, value, timestamp: serverTimestamp(),
+    })
+    await assertFails(update(ref(outsiderDb), changes))
+    await assertSucceeds(update(ref(profileOwnerDb), changes)).catch((cause) => { throw new Error(`Preferência do proprietário falhou: ${setting}`, { cause }) })
+  }
+  await setPreference('acceptNewServices', false)
+  await setPreference('notification:messages', false)
+  assert.equal((await adminDatabase.ref(publicAccountPath).get()).val().agendaAberta, true)
+  const pausedAccount = (await adminDatabase.ref(privateAccountPath).get()).val()
+  assert.equal(acceptsImmediateWork(pausedAccount), false)
+  assert.equal(pausedAccount.online, true)
+  assert.equal(pausedAccount.clientFreeOrderUsed, true)
+  assert.equal(pausedAccount.portfolioSchemaVersion, 2)
+  await setPreference('agendaAberta', false)
+  await setPreference('allowPublicContact', true)
+  assert.equal((await adminDatabase.ref(`${publicAccountPath}/profWhats`).get()).val(), '21900000000')
+  await setPreference('allowPublicContact', false)
+  await setPreference('showOnlineStatus', false)
+  await setPreference('profileVisible', false)
+  const hiddenProfile = (await adminDatabase.ref(publicAccountPath).get()).val()
+  assert.equal(hiddenProfile.profileVisible, false)
+  assert.equal(hiddenProfile.showOnlineStatus, false)
+  assert.equal(hiddenProfile.agendaAberta, false)
+  assert.equal(hiddenProfile.profWhats, undefined)
+  assert.equal(hiddenProfile.profissional.whatsapp, undefined)
+  assert.equal(hiddenProfile.portfolioSchemaVersion, 2)
+  await setPreference('profileVisible', true)
+  assert.equal((await adminDatabase.ref(`${publicAccountPath}/profileVisible`).get()).val(), true)
+  await assertSucceeds(set(ref(profileOwnerDb, `${privateAccountPath}/settings/favoriteProfessionals/${WORKER}`), true))
+  await assertFails(get(ref(outsiderDb, `${privateAccountPath}/settings/favoriteProfessionals`)))
+
+  const supportAdmin = 'account-support-admin'
+  await adminDatabase.ref(`admins/${supportAdmin}`).set(true)
+  const problem = { type: 'problem', message: 'Relato fictício para validar a triagem.', requestId: 'support-test-request-100' }
+  const supportInput = { database: adminDatabase, uid: profileOwner, body: problem, authTime: baseTime, now: baseTime }
+  const receipt = await createSupportRequest(supportInput)
+  assert.deepEqual(await createSupportRequest(supportInput), { reference: receipt.reference, alreadyReceived: true })
+  await assert.rejects(createSupportRequest({ ...supportInput, body: { ...problem, message: 'Outro relato de exemplo.' } }), { code: 'support_request_conflict' })
+  await assert.rejects(listSupportRequests({ database: adminDatabase, uid: profileOwner }), { code: 'support_admin_required' })
+  await assertFails(get(ref(profileOwnerDb, 'supportRequests')))
+  await assertFails(set(ref(profileOwnerDb, 'supportRequests/forged'), { uid: profileOwner }))
+  const supportItems = await listSupportRequests({ database: adminDatabase, uid: supportAdmin })
+  assert.equal(supportItems.length, 1)
+  assert.equal(supportItems[0].reference, receipt.reference)
+  await assert.rejects(acknowledgeSupportRequest({ database: adminDatabase, uid: profileOwner, id: supportItems[0].id }), { code: 'support_admin_required' })
+  await acknowledgeSupportRequest({ database: adminDatabase, uid: supportAdmin, id: supportItems[0].id })
+  assert.equal((await listSupportRequests({ database: adminDatabase, uid: supportAdmin }))[0].status, 'reviewed')
+  const suggestion = { type: 'suggestion', message: 'Sugestão fictícia para a triagem.', requestId: 'support-test-request-101' }
+  const simultaneousReceipts = await Promise.all([
+    createSupportRequest({ ...supportInput, body: suggestion }),
+    createSupportRequest({ ...supportInput, body: suggestion }),
+  ])
+  assert.equal(simultaneousReceipts[0].reference, simultaneousReceipts[1].reference)
+  assert.equal(simultaneousReceipts.filter((item) => !item.alreadyReceived).length, 1)
+  await assertFails(get(ref(profileOwnerDb, 'supportRequestReceipts')))
+  assert.equal((await listSupportRequests({ database: adminDatabase, uid: supportAdmin })).length, 2)
+
+  const exampleReview = { nota: 5, comentario: 'Avaliação fictícia.', criadoEm: baseTime, cliente: { id: profileOwner, nome: 'Cliente' }, avaliado: { id: OUTSIDER, nome: 'Profissional' } }
+  await adminDatabase.ref('avaliacoes/account-settings-test').set(exampleReview)
+  const reviewsFor = (uid, direction) => accountReviewHistory({ database: adminDatabase, uid, direction })
+  assert.deepEqual((await reviewsFor(profileOwner, 'given')).map((review) => review.id), ['account-settings-test'])
+  assert.deepEqual((await reviewsFor(OUTSIDER, 'received')).map((review) => review.id), ['account-settings-test'])
+  assert.deepEqual(await reviewsFor(profileOwner, 'received'), [])
+  await assertFails(get(ref(profileOwnerDb, 'avaliacoes')))
+
+  const token = 'token-dispositivo-ficticio-1'
+  const devicesPath = `userPrivate/${profileOwner}/pushTokens`
+  await adminDatabase.ref(devicesPath).set({
+    android: { token, enabled: true, active: true, userAgent: 'Android', updatedAt: baseTime },
+    legacy: { token, enabled: true, active: true, updatedAt: baseTime - 1 },
+    desktop: { token: 'token-dispositivo-ficticio-2', enabled: true, active: true, userAgent: 'Windows', updatedAt: baseTime - 2 },
+  })
+  const listDevices = () => listRegisteredPushDevices({ database: adminDatabase, uid: profileOwner })
+  const { devices } = await listDevices()
+  assert.deepEqual(devices.map((device) => device.label), ['Android', 'Windows'])
+  assert.equal(JSON.stringify(devices).includes(token), false)
+  await assertFails(get(ref(outsiderDb, devicesPath)))
+  await disablePushDevice({ database: adminDatabase, uid: profileOwner, deviceId: devices[0].deviceId })
+  assert.deepEqual((await listDevices()).devices.map((device) => device.label), ['Windows'])
+  assert.equal((await adminDatabase.ref(`${devicesPath}/legacy`).get()).val().enabled, false)
+  assert.equal((await adminDatabase.ref(`${devicesPath}/legacy`).get()).val().token, token)
+
+  console.log('Firebase Emulator: pedidos, chat, Portfólio, negociação, preferências, suporte privado, avaliações e revogação de push verificados')
 } finally {
   await deleteAdminApp(adminApp)
   await testEnv.cleanup()

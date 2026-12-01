@@ -8,10 +8,11 @@ async function importSource(path) {
 }
 
 const policy = await importSource('../src/lib/pushNotificationPolicy.js')
-const [pushClientSource, registerSource, profileSource] = await Promise.all([
+const [pushClientSource, registerSource, profileSource, settingsSource] = await Promise.all([
   readFile(new URL('../src/lib/pushClient.js', import.meta.url), 'utf8'),
   readFile(new URL('../src/components/PWARegister.jsx', import.meta.url), 'utf8'),
   readFile(new URL('../src/components/PerfilDrawer.jsx', import.meta.url), 'utf8'),
+  readFile(new URL('../src/components/AccountSettings.jsx', import.meta.url), 'utf8'),
 ])
 
 const now = 2_000_000_000_000
@@ -173,7 +174,8 @@ const testPushHandler = profileSource.slice(
 assert.match(testPushHandler, /getPushTestReadiness\(/)
 assert.match(testPushHandler, /await testarPushNotification\(uid\)/)
 assert.doesNotMatch(testPushHandler, /ativarPushNotifications\(/, 'teste nao registra ou grava token implicitamente')
-assert.match(profileSource, /ConfigToggle checked=\{pushAtivo\}/, 'toggle representa registro FCM real, nao preferencia generica')
+assert.match(profileSource, /notificationsV2Enabled\s*\? pushInfo\.deviceRegistered === true/, 'estado v2 representa o registro FCM confirmado')
+assert.match(settingsSource, /checked=\{push\.active\}.*onChange=\{push\.toggle\}/, 'toggle usa o registro FCM do dispositivo')
 
 const permissionBranch = pushClientSource.slice(
   pushClientSource.indexOf("if (permission !== 'granted')"),

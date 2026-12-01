@@ -3,6 +3,7 @@ import { getFirebaseAdminAuth, getFirebaseAdminDatabase, isFirebaseAdminConfigur
 import { buildPublicRequest } from '@/lib/publicRequests'
 import { assessAuthoritativeClaim, buildAuthoritativeClaimTransactionValue } from '@/lib/pedidoPublication'
 import { ensureProfessionalFeatureAccess } from '@/lib/subscriptionServer'
+import { acceptsImmediateWork } from '@/lib/accountPreferences'
 
 export const runtime = 'nodejs'
 
@@ -91,6 +92,9 @@ export async function POST(request) {
       database.ref('privateRequests/' + pedidoId).get(),
       database.ref('users/' + uid).get(),
     ])
+    if (!acceptsImmediateWork(accountSnapshot.val())) {
+      return jsonError('Novos atendimentos estão pausados. Retome a disponibilidade em Configurações.', 409, 'professional_work_paused')
+    }
     const pedido = pedidoSnapshot.val()
     const publicRequest = publicSnapshot.val()
     const privateRequest = privateRequestSnapshot.val()

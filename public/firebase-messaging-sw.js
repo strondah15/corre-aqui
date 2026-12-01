@@ -132,7 +132,7 @@ function showCorreNotification(payload = {}) {
     image: data.image || undefined,
     tag,
     renotify: data.renotify === undefined || asBoolean(data.renotify),
-    vibrate: [90, 40, 90],
+    vibrate: data.vibrate === 'false' ? [] : [90, 40, 90],
     requireInteraction: asBoolean(data.requireInteraction),
     actions: actions.map(({ action, title }) => ({ action, title })),
     data: {

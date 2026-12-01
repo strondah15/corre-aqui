@@ -1,4 +1,5 @@
 import { normalizeNotificationType } from './notificationPolicy.js'
+import { allowsAccountNotifications, NOTIFICATION_CATEGORIES, readNotificationPreferences } from './accountPreferences.js'
 
 export const NOTIFICATION_SOUND_URL = '/sounds/corre-aqui-notification.mp3'
 const FRESH_EVENT_MS = 30_000
@@ -7,41 +8,18 @@ const MAX_TRACKED_EVENTS = 256
 const MAX_SHARED_EVENTS = 24
 const chatEffectTones = Object.freeze({ send: [580, 820], recordStart: [460, 660], recordEnd: [660, 490], recordCancel: [360, 240] })
 
-const categoryByType = Object.freeze({
-  novo_pedido: 'orders',
-  pedido_aceito: 'orders',
-  pedido_direto_aceito: 'orders',
-  pedido_direto_recusado: 'orders',
-  solicitacao_privada: 'orders',
-  nova_mensagem: 'messages',
-  chamar_atencao_chat: 'messages',
-  agendamento_solicitado: 'schedules',
-  agendamento_aceito: 'schedules',
-  agendamento_recusado: 'schedules',
-  horario_sugerido: 'schedules',
-  horario_alterado: 'schedules',
-  servico_portfolio_solicitado: 'orders',
-  atendimento_iniciado: 'attendances',
-  profissional_chegou: 'attendances',
-  finalizacao_solicitada: 'attendances',
-  atendimento_finalizado: 'attendances',
-  pedido_cancelado: 'attendances',
-  proposta_enviada: 'attendances',
-  proposta_aceita: 'attendances',
-  avaliacao_recebida: 'reviews',
-})
+const categoryByType = NOTIFICATION_CATEGORIES
 const stateEvents = new Set(Object.keys(categoryByType).filter((type) => ![
   'nova_mensagem', 'chamar_atencao_chat', 'proposta_enviada', 'proposta_aceita', 'horario_sugerido', 'horario_alterado',
 ].includes(type)))
 
 export function resolveNotificationSoundPreferences(account = {}) {
-  const profile = account.profile || {}
   const settingsUi = account.settings?.ui || {}
   return {
-    enabled: account.notificacoes !== false && profile.notificacoes !== false,
+    enabled: allowsAccountNotifications(account),
     sound: settingsUi.notificationSoundEnabled !== false,
     chatEffects: settingsUi.chatEffectsEnabled !== false,
-    categories: settingsUi.notificationPreferences ?? profile.notificationPreferences ?? account.notificationPreferences ?? {},
+    categories: readNotificationPreferences(account),
   }
 }
 

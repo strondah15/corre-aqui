@@ -15,6 +15,7 @@ import {
 } from '@/lib/notificationPolicy'
 import { buildPushPayload } from '@/lib/pushPayload'
 import { consumeFixedWindowLimit } from '@/lib/serverRateLimit'
+import { allowsAccountNotifications, allowsNotificationPreference } from '@/lib/accountPreferences'
 
 export const runtime = 'nodejs'
 
@@ -233,7 +234,8 @@ async function deliverSelfTest({ db, messaging, actorUid, tokenEntries, request 
     toUid: actorUid,
     action: { label: 'Abrir notificações', screen: 'notifications', id: actorUid },
   })
-  const data = stringData({ ...push.data, title: push.title, body: push.body, icon: push.icon, badge: push.badge })
+  const vibration = await db.ref(`users/${actorUid}/settings/ui/notificationVibrationEnabled`).get()
+  const data = stringData({ ...push.data, title: push.title, body: push.body, icon: push.icon, badge: push.badge, vibrate: vibration.val() !== false })
   const result = await messaging.sendEachForMulticast({
     tokens: tokenEntries.map((entry) => entry.token),
     data,
@@ -368,9 +370,13 @@ export async function POST(request) {
 
     const userSnapshot = await db.ref(`users/${toUid}`).get()
     const user = userSnapshot.val() || {}
-    if (user?.profile?.notificacoes === false || user?.notificacoes === false) {
+    if (!allowsAccountNotifications(user)) {
       await db.ref(reservation.eventPath).update({ pushAttemptedAt: Date.now(), pushStatus: 'disabled' })
       return json({ ok: true, stored: true, skipped: true, reason: 'user_notifications_disabled', notificationId: trusted.id })
+    }
+    if (!allowsNotificationPreference(user, trusted.tipo)) {
+      await db.ref(reservation.eventPath).update({ pushAttemptedAt: Date.now(), pushStatus: 'category_disabled' })
+      return json({ ok: true, stored: true, skipped: true, reason: 'notification_category_disabled', notificationId: trusted.id })
     }
     const tokenEntries = await readEnabledPushTokens(db, toUid)
     if (!tokenEntries.length) {
@@ -389,6 +395,7 @@ export async function POST(request) {
       tag: push.tag,
       renotify: push.renotify,
       requireInteraction: push.requireInteraction,
+      vibrate: user.settings?.ui?.notificationVibrationEnabled !== false,
       actionLabel: push.action.label,
       actionScreen: push.action.screen,
       actionId: push.action.id,

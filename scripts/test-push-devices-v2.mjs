@@ -123,11 +123,11 @@ resolveSwappedRequest(successResponse({ registered: true, activeDeviceCount: 1 }
 await assert.rejects(pendingStatus, (error) => error.code === 'push_device_session_changed')
 currentUser = accountA
 
-const [routeSource, pushClientSource, registerSource, profileSource, sendSource, rulesSource] = await Promise.all([
+const [routeSource, pushClientSource, registerSource, settingsSource, sendSource, rulesSource] = await Promise.all([
   readFile(new URL('../src/app/api/push/devices/route.js', import.meta.url), 'utf8'),
   readFile(new URL('../src/lib/pushClient.js', import.meta.url), 'utf8'),
   readFile(new URL('../src/components/PWARegister.jsx', import.meta.url), 'utf8'),
-  readFile(new URL('../src/components/PerfilDrawer.jsx', import.meta.url), 'utf8'),
+  readFile(new URL('../src/components/AccountSettings.jsx', import.meta.url), 'utf8'),
   readFile(new URL('../src/app/api/push/send/route.js', import.meta.url), 'utf8'),
   readFile(new URL('../database.rules.json', import.meta.url), 'utf8'),
 ])
@@ -140,7 +140,8 @@ assert.match(pushClientSource, /pushDeviceApi\.register\(uid/)
 assert.match(pushClientSource, /pushDeviceApi\.disable\(uid, key\)/)
 assert.match(pushClientSource, /explicit_activation_required/)
 assert.match(registerSource, /if \(caps\?\.notificationsV2Enabled\) return/)
-assert.match(profileSource, /pushCanUse && pushAtivo \? onTestPush : undefined/)
+assert.match(settingsSource, /push\.active \? <AccountRow[^\n]*Testar notificação/)
+assert.match(settingsSource, /disabled=\{!push\.canUse \|\| push\.permission !== 'granted' \|\| pushBusy\}/)
 assert.match(sendSource, /seenTokens/, 'envio deduplica tokens preservados de registros legados')
 assert.match(sendSource, /userPrivate\/\$\{toUid\}\/pushTokens/, 'backend de envio reutiliza o caminho privado existente')
 assert.match(sendSource, /messaging\/invalid-registration-token/)
