@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { fetchAccountData } from '@/lib/accountClient'
 import { DEFAULT_WORK_TIME_ZONE, normalizeServiceArea, normalizeWorkSchedule, SERVICE_MODES, validWorkTimeZone, WORK_DAYS } from '@/lib/professionalAvailability'
 import { AccountIcon, AccountRow } from './AccountNavigation'
+import ServiceLocationPicker from './ServiceLocationPicker'
 
 const endpoint = '/api/account/work-preferences'
 const fieldClass = 'min-h-11 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 text-base text-slate-950 focus:border-blue-700 focus:outline-blue-700'
@@ -122,7 +123,9 @@ function RegionPicker({ city, selected, onPick }) {
   </div>
 }
 
-function ServiceArea({ value, change, city, region, onOpenArea }) {
+const baseSourceLabel = { gps: 'posição atual', map: 'ponto no mapa', address: 'endereço salvo', municipality: 'referência municipal' }
+
+function ServiceArea({ uid, value, change, city, region, onOpenArea, baseSource }) {
   const hasHome = value.modes.includes('client_address')
   return <>
     <fieldset>
@@ -144,8 +147,15 @@ function ServiceArea({ value, change, city, region, onOpenArea }) {
           <input type="number" required min={1} max={50} step={1} inputMode="numeric" className={fieldClass} value={value.radiusKm}
             onChange={(event) => change({ ...value, radiusKm: event.target.value })} />
         </label>
-        <RegionPicker city={city} selected={value.regionLabel} onPick={(item) => change({ ...value, municipalityId: item.id, regionLabel: item.label })} />
       </> : null}
+      <ServiceLocationPicker uid={uid} label="Base de atendimento" value={value.base} onChange={(base) => change({ ...value, base })} />
+      {baseSource && !value.base ? <p className="text-xs text-slate-600">Base salva por {baseSourceLabel[baseSource]}.</p> : null}
+      <details open={value.municipalityId && !value.base && baseSource === 'municipality' ? true : undefined} className="border-t border-slate-100 pt-2">
+        <summary className="min-h-11 cursor-pointer text-sm font-bold text-blue-800">Usar a referência municipal</summary>
+        <RegionPicker city={city} selected={value.regionLabel} onPick={(item) => change({ ...value, base: null, municipalityId: item.id, regionLabel: item.label })} />
+        <p className="mt-2 text-xs text-slate-600">Ao selecionar o município, o raio será calculado a partir da sede municipal.</p>
+      </details>
+      <p className="text-xs leading-relaxed text-slate-600">A base é privada. Os clientes veem apenas se o endereço escolhido está dentro da área.</p>
       <p className="text-xs leading-relaxed text-slate-600">Para receber pedidos no endereço do cliente, habilite Atendimento domiciliar nos serviços correspondentes do portfólio.</p>
     </> : null}
     <AccountRow icon="pin" title="Região do perfil" description={region || 'Cadastre a região exibida no seu perfil.'} onClick={onOpenArea} />
@@ -200,8 +210,13 @@ export default function WorkAvailabilitySettings({ uid, city, region, onOpenArea
           } : {}),
         })
       }
-      const { data } = await fetchAccountData(uid, endpoint, { method: 'PUT', body: { section: panel, expectedRevision: state.revision, value } })
+      const body = { section: panel, expectedRevision: state.revision, value }
+      if (panel === 'area' && value.modes.includes('client_address') && draft.base !== undefined) {
+        body.base = draft.base ? { source: draft.base.source, ...draft.base.request } : null
+      }
+      const { data } = await fetchAccountData(uid, endpoint, { method: 'PUT', body })
       setState(data)
+      if (panel === 'area') setDraft((current) => ({ ...current, base: undefined }))
       setNotice({ text: panel === 'schedule' ? 'Horários salvos.' : 'Área de atendimento salva.' })
     } catch (error) {
       const messages = {
@@ -209,7 +224,8 @@ export default function WorkAvailabilitySettings({ uid, city, region, onOpenArea
         work_schedule_invalid: 'Confira o fuso e os horários selecionados.',
         work_area_modes_invalid: 'Escolha ao menos uma modalidade.',
         work_area_radius_invalid: 'Informe um raio de 1 a 50 km ou marque Sem limite de distância.',
-        work_area_region_required: 'Busque e selecione o município de referência.',
+        work_area_region_required: 'Selecione a base de atendimento ou um município de referência.',
+        work_base_invalid: 'Escolha um endereço com localização, use o GPS ou confirme um ponto no mapa.',
         account_auth_required: 'Entre novamente para salvar suas preferências.',
         work_preferences_conflict: 'As preferências mudaram em outra sessão. Feche e abra para revisar a versão atual.',
       }
@@ -230,7 +246,7 @@ export default function WorkAvailabilitySettings({ uid, city, region, onOpenArea
       {panel === section ? <div className="pb-3 pl-3 pr-2">
         {!draft && !notice ? <p role="status" className="py-2 text-sm text-slate-600">Carregando preferências…</p> : null}
         {draft ? <form onSubmit={save} className="space-y-3 border-t border-slate-100 pt-3">
-          {section === 'schedule' ? <WeeklySchedule value={draft} change={setDraft} /> : <ServiceArea value={draft} change={setDraft} {...{ city, region, onOpenArea }} />}
+          {section === 'schedule' ? <WeeklySchedule value={draft} change={setDraft} /> : <ServiceArea value={draft} change={setDraft} baseSource={state?.area?.hasReference ? state.baseSource : ''} {...{ uid, city, region, onOpenArea }} />}
           <button type="submit" className={primaryClass} disabled={busy || !state}>{busy ? 'Salvando…' : section === 'schedule' ? 'Salvar horários' : 'Salvar área'}</button>
         </form> : null}
         {notice ? <p role={notice.error ? 'alert' : 'status'} className={'mt-2 text-sm ' + (notice.error ? 'text-rose-800' : 'text-blue-800')}>{notice.text}</p> : null}

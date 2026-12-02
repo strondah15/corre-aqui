@@ -95,7 +95,8 @@ test('somente dados de atendimento autorizados entram no contrato, com legado co
   assert.equal(await validateNewProfessionalWorkRequest({ ...input, providerUid: 'legacy', mode: undefined, appointment: {} }), undefined)
   const projection = publicWorkAvailability(values.get('professionalWorkPreferences/provider'))
   assert.equal(projection.area.regionLabel, 'Nova Iguaçu · RJ')
-  assert.doesNotMatch(JSON.stringify(projection), /privateAddress|sensitive-provider/)
+  assert.equal(projection.area.hasReference, true)
+  assert.doesNotMatch(JSON.stringify(projection), /center|privateAddress|sensitive-provider/)
 })
 
 test('notificação confiável mantém o fuso do agendamento e preserva avisos legados', () => {

@@ -569,7 +569,7 @@ export default function PerfilPublico({ user, viewerUser, onClose, onPedirServic
             <InfoRow icon={dados.emServico ? '⚡' : '✓'} label="Status" value={statusLabel} tone={dados.emServico ? 'amber' : 'emerald'} />
             <InfoRow icon="📅" label="Agenda" value={dados.agendaAberta ? 'Aberta para pedidos' : 'Fechada no momento'} tone="slate" />
             {availability?.area ? <InfoRow icon="📍" label="Modalidades" value={availability.area.modes.map((mode) => SERVICE_MODES[mode]).join(' · ')} tone="blue" /> : null}
-            {availability?.area?.radiusKm > 0 ? <InfoRow icon="📍" label="Área para visitas" value={'Até ' + availability.area.radiusKm + ' km de ' + availability.area.regionLabel} tone="blue" /> : null}
+            {availability?.area?.radiusKm > 0 ? <InfoRow icon="📍" label="Área para visitas" value={'Até ' + availability.area.radiusKm + ' km da base de atendimento'} tone="blue" /> : null}
             {availability?.area?.radiusKm === 0 ? <InfoRow icon="📍" label="Área para visitas" value="Sem limite de distância" tone="blue" /> : null}
             <InfoRow icon="🛡" label="Perfil" value={dados.perfilVerificado ? 'Verificado' : 'Em validação'} tone="blue" />
           </div>

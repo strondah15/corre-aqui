@@ -36,6 +36,7 @@ import ProfessionalPortfolioSection from "@/components/ProfessionalPortfolioSect
 const SubscriptionStatusCard = dynamic(() => import("@/components/SubscriptionStatusCard"), {
   ssr: false,
 });
+const ServicePointMap = dynamic(() => import("./ServicePointMap"), { ssr: false });
 
 const defaultPrivacy = DEFAULT_ACCOUNT_PRIVACY;
 
@@ -392,6 +393,7 @@ function AccountDrawer({ open, onClose, uid, initialTab = "config", initialProfS
   const [addressEditingId, setAddressEditingId] = useState("");
   const [addressSaving, setAddressSaving] = useState(false);
   const [addressAviso, setAddressAviso] = useState("");
+  const [addressMapOpen, setAddressMapOpen] = useState(false);
   const [salvando, setSalvando] = useState(false);
   const [salvo, setSalvo] = useState(false);
   const [profileSaveError, setProfileSaveError] = useState("");
@@ -1130,6 +1132,7 @@ function AccountDrawer({ open, onClose, uid, initialTab = "config", initialProfS
   };
 
   const editarEndereco = (address) => {
+    setAddressMapOpen(false);
     setAddressEditingId(address.id || "");
     setAddressDraft({
       ...createEmptyAddressDraft(),
@@ -1143,6 +1146,7 @@ function AccountDrawer({ open, onClose, uid, initialTab = "config", initialProfS
   };
 
   const limparEnderecoForm = () => {
+    setAddressMapOpen(false);
     setAddressDraft(createEmptyAddressDraft());
     setAddressEditingId("");
     setAddressAviso("");
@@ -1462,6 +1466,15 @@ function AccountDrawer({ open, onClose, uid, initialTab = "config", initialProfS
                         />
                       </Field>
                     </div>
+
+                    <button type="button" aria-expanded={addressMapOpen} onClick={() => setAddressMapOpen((open) => !open)}
+                      className="mt-2 min-h-11 text-sm font-bold text-blue-800">{addressMapOpen ? "Fechar mapa" : "Marcar este endereço no mapa"}</button>
+                    {addressMapOpen ? <ServicePointMap center={addressDraft} onSelect={(point) => {
+                      if (auth.currentUser?.uid !== uid) return;
+                      setAddressDraft((current) => ({ ...current, ...point }));
+                      setAddressMapOpen(false);
+                      setAddressAviso("Ponto adicionado ao endereço. Salve para usar na busca.");
+                    }} /> : null}
 
                     {addressAviso ? (
                       <div className="mt-4 rounded-2xl border border-blue-100 bg-white px-4 py-3 text-sm font-bold text-blue-800">

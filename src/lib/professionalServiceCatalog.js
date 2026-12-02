@@ -243,7 +243,7 @@ function schemaVersionFrom(...values) {
     : 1
 }
 
-async function loadPortfolioState(database, professionalId, now = Date.now()) {
+async function loadPortfolioState(database, professionalId, now = Date.now(), knownPublicProfile, serviceId = '') {
   if (!database || typeof database.ref !== 'function') {
     throw new ProfessionalServiceCatalogError('professional_service_database_unavailable', 503)
   }
@@ -251,16 +251,18 @@ async function loadPortfolioState(database, professionalId, now = Date.now()) {
   if (!uid) throw new ProfessionalServiceCatalogError('professional_service_request_invalid', 400)
 
   const [markerSnapshot, profileSnapshot, canonicalSnapshot] = await Promise.all([
-    database.ref(`users/${uid}/portfolioSchemaVersion`).get(),
-    database.ref(`publicProfiles/${uid}`).get(),
-    database.ref(`professionalServices/${uid}`).get(),
+    Number(knownPublicProfile?.portfolioSchemaVersion) === PROFESSIONAL_PORTFOLIO_SCHEMA_VERSION
+      ? null : database.ref(`users/${uid}/portfolioSchemaVersion`).get(),
+    knownPublicProfile === undefined ? database.ref(`publicProfiles/${uid}`).get() : null,
+    database.ref(`professionalServices/${uid}${serviceId ? '/' + serviceId : ''}`).get(),
   ])
-  const profile = profileSnapshot.val() || {}
+  const profile = knownPublicProfile ?? profileSnapshot?.val() ?? {}
   const canonicalRaw = canonicalSnapshot.val()
-  const schemaVersion = schemaVersionFrom(markerSnapshot.val(), profile.portfolioSchemaVersion)
+  const schemaVersion = schemaVersionFrom(markerSnapshot?.val(), profile.portfolioSchemaVersion)
 
   if (schemaVersion === PROFESSIONAL_PORTFOLIO_SCHEMA_VERSION) {
-    const services = Object.entries(isRecord(canonicalRaw) ? canonicalRaw : {})
+    const rows = serviceId ? [[serviceId, canonicalRaw]] : Object.entries(isRecord(canonicalRaw) ? canonicalRaw : {})
+    const services = rows
       .map(([serviceId, value]) => normalizeCanonicalService(value, serviceId, uid, now))
       .filter(Boolean)
       .sort((left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id))
@@ -298,14 +300,21 @@ async function loadPortfolioState(database, professionalId, now = Date.now()) {
   }
 }
 
-export async function listPublicProfessionalServices({ database, professionalId, now = Date.now() }) {
-  const state = await loadPortfolioState(database, professionalId, now)
+export async function listPublicProfessionalServices({ database, professionalId, now = Date.now(), knownPublicProfile }) {
+  const state = await loadPortfolioState(database, professionalId, now, knownPublicProfile)
   return {
     professionalId: state.professionalId,
     portfolioSchemaVersion: state.portfolioSchemaVersion,
     source: state.source,
     services: state.services,
   }
+}
+
+export async function readActiveProfessionalService({ database, professionalId, serviceId, knownPublicProfile, now = Date.now() }) {
+  const id = normalizeProfessionalServiceId(serviceId)
+  if (!id) return null
+  const state = await loadPortfolioState(database, professionalId, now, knownPublicProfile, id)
+  return state.services.find((service) => service.id === id) || null
 }
 
 export async function listPublicProfessionalServiceCatalog({ database, professionalIds, now = Date.now() }) {

@@ -4,6 +4,9 @@ import { buildPublicRequest } from '@/lib/publicRequests'
 import { assessAuthoritativeClaim, buildAuthoritativeClaimTransactionValue } from '@/lib/pedidoPublication'
 import { ensureProfessionalFeatureAccess } from '@/lib/subscriptionServer'
 import { acceptsImmediateWork } from '@/lib/accountPreferences'
+import { WORK_REQUEST_MESSAGES } from '@/lib/professionalAvailability'
+import { professionalCoverageArea, readProfessionalWorkPreferences } from '@/lib/professionalAvailabilityServer'
+import { assessPublicOrderWorkArea, publicOrderPosition } from '@/lib/serviceGeography'
 
 export const runtime = 'nodejs'
 
@@ -21,6 +24,7 @@ function displayName(account, decoded) {
 }
 
 function claimError(reason) {
+  if (WORK_REQUEST_MESSAGES[reason]) return WORK_REQUEST_MESSAGES[reason]
   if (reason === 'already_accepted') return 'Esse pedido já foi aceito por outro profissional.'
   if (reason === 'own_request') return 'Você não pode aceitar o próprio pedido.'
   if (reason === 'status_not_open') return 'Esse pedido não está mais aberto.'
@@ -86,11 +90,12 @@ export async function POST(request) {
     } catch (subscriptionError) {
       return jsonError('Assine o plano trimestral para aceitar novos pedidos.', subscriptionError?.status || 402, 'professional_subscription_required')
     }
-    const [pedidoSnapshot, publicSnapshot, privateRequestSnapshot, accountSnapshot] = await Promise.all([
+    const [pedidoSnapshot, publicSnapshot, privateRequestSnapshot, accountSnapshot, workPreferences] = await Promise.all([
       database.ref('pedidos/' + pedidoId).get(),
       database.ref('publicRequests/' + pedidoId).get(),
       database.ref('privateRequests/' + pedidoId).get(),
       database.ref('users/' + uid).get(),
+      readProfessionalWorkPreferences(database, uid),
     ])
     if (!acceptsImmediateWork(accountSnapshot.val())) {
       return jsonError('Novos atendimentos estão pausados. Retome a disponibilidade em Configurações.', 409, 'professional_work_paused')
@@ -107,10 +112,14 @@ export async function POST(request) {
     if (lastDiagnostic.abortReason) {
       return jsonError(claimError(lastDiagnostic.abortReason), 409, lastDiagnostic.abortReason)
     }
+    const area = professionalCoverageArea(workPreferences)
+    const areaReason = assessPublicOrderWorkArea(area, publicOrderPosition(pedido))
+    if (areaReason) return jsonError(claimError(areaReason), 409, areaReason)
 
     const now = Date.now()
     const actorName = displayName(accountSnapshot.val(), decoded)
     const result = await database.ref('pedidos/' + pedidoId).transaction((current) => {
+      if (current && assessPublicOrderWorkArea(area, publicOrderPosition(current))) return undefined
       return buildAuthoritativeClaimTransactionValue({
         pedido: current,
         pedidoId,
@@ -134,8 +143,9 @@ export async function POST(request) {
         privateRequest,
       })
       if (!lastDiagnostic.abortReason) {
-        lastDiagnostic.abortReason = 'claim_conflict'
-        lastDiagnostic.reason = 'claim_conflict'
+        const reason = assessPublicOrderWorkArea(area, publicOrderPosition(claimedPedido)) || 'claim_conflict'
+        lastDiagnostic.abortReason = reason
+        lastDiagnostic.reason = reason
       }
       return jsonError(claimError(lastDiagnostic.abortReason), 409, lastDiagnostic.abortReason)
     }

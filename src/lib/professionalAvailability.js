@@ -76,7 +76,7 @@ export function normalizeServiceArea(input) {
   }
   const { radiusKm, municipalityId } = input
   if (!Number.isInteger(radiusKm) || radiusKm < 0 || radiusKm > 50) throw new WorkAvailabilityError('work_area_radius_invalid')
-  if (radiusKm === 0 && municipalityId === undefined) return { modes, radiusKm }
+  if (municipalityId === undefined) return { modes, radiusKm }
   if (typeof municipalityId !== 'string' || !/^\d{7}$/.test(municipalityId)) throw new WorkAvailabilityError('work_area_region_required')
   return { modes, radiusKm, municipalityId }
 }
@@ -212,8 +212,9 @@ export function describeProfessionalHours(policy, now = Date.now()) {
 export const WORK_REQUEST_MESSAGES = {
   work_mode_required: 'Escolha uma modalidade disponível para este serviço.',
   work_mode_unavailable: 'A modalidade selecionada não está disponível para este serviço. Confira o portfólio.',
-  work_address_required: 'Selecione um endereço seu com localização ou use sua posição atual para verificar a área de atendimento.',
+  work_address_required: 'Selecione um endereço com localização, marque o mapa ou use sua posição atual.',
   work_address_outside_radius: 'O endereço está fora da área de atendimento. Escolha outro endereço ou uma modalidade disponível.',
+  work_order_location_unconfirmed: 'O local do pedido ainda não confirmou a cobertura. Peça ao cliente que confira o endereço.',
   work_area_region_unavailable: 'A referência regional está indisponível. Consulte o profissional antes de enviar a solicitação.',
   work_appointment_invalid: 'Informe uma data, um horário e uma duração válidos.',
   work_appointment_clock_change: 'Este horário não é único no fuso do profissional. Escolha outro horário.',

@@ -943,7 +943,6 @@ export default function ClienteHome({
   onlineError = '',
   registeredUsers = [],
   profilesLoading = false,
-  profilesError = '',
   publicPortfolio = {},
   publicPortfolioMeta = {},
   portfolioLoading = false,
@@ -954,7 +953,14 @@ export default function ClienteHome({
 }) {
   const [modo, setModo] = useState('corre') // corre | profissional
   const [catId, setCatId] = useState('')
-  const [busca, setBusca] = useState('')
+  const [searchState, setSearchState] = useState({ uid: currentUid, value: '' })
+  const busca = searchState.uid === currentUid ? searchState.value : ''
+  const setBusca = (value) => setSearchState({ uid: currentUid, value })
+  function showSearchResults(event) {
+    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+    if (busca.trim()) document.getElementById('profissionais-corres')?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+    else onCriarPedido?.()
+  }
   const [mostrarBuscaFlutuante, setMostrarBuscaFlutuante] = useState(false)
   const buscaTopoRef = useRef(null)
 
@@ -1180,7 +1186,11 @@ export default function ClienteHome({
           <input
             value={busca}
             onChange={(e) => setBusca(e.target.value)}
-            placeholder={modo === 'corre' ? 'buscar corre perto' : 'buscar profissional'}
+            onKeyDown={showSearchResults}
+            enterKeyHint="search"
+            aria-label="Buscar profissionais e serviços"
+            maxLength={80}
+            placeholder="Buscar profissional ou serviço"
             className="min-w-0 flex-1 bg-transparent font-black text-slate-800 outline-none placeholder:text-slate-500"
           />
           {busca ? (
@@ -1275,10 +1285,11 @@ export default function ClienteHome({
           <input
             value={busca}
             onChange={(e) => setBusca(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !busca.trim()) onCriarPedido?.()
-            }}
-            placeholder="buscar ajuda rápida"
+            onKeyDown={showSearchResults}
+            enterKeyHint="search"
+            aria-label="Buscar profissionais e serviços"
+            maxLength={80}
+            placeholder="Buscar profissional ou serviço"
             className="min-w-0 flex-1 bg-transparent font-black text-slate-700 outline-none placeholder:text-slate-500"
           />
         </label>
@@ -1340,7 +1351,7 @@ export default function ClienteHome({
             <StatCardArt type="corre" />
             <div className="relative text-[10px] font-black uppercase tracking-[0.1em] text-amber-600 md:text-xs">Corres</div>
             <div className="relative mt-1.5 text-[28px] font-black leading-none text-blue-950 md:text-4xl">{profilesLoading ? '…' : providerCounts.corre}</div>
-            <div className="relative mt-0.5 text-xs font-bold text-blue-950 md:text-sm">cadastrados</div>
+            <div className="relative mt-0.5 text-xs font-bold text-blue-950 md:text-sm">na vitrine</div>
           </button>
           <button
             type="button"
@@ -1353,7 +1364,7 @@ export default function ClienteHome({
             <StatCardArt type="profissional" />
             <div className="relative text-[10px] font-black uppercase tracking-[0.1em] text-blue-600 md:text-xs">Profissionais</div>
             <div className="relative mt-1.5 text-[28px] font-black leading-none text-blue-950 md:text-4xl">{profilesLoading ? '…' : providerCounts.profissional}</div>
-            <div className="relative mt-0.5 text-xs font-bold text-blue-950 md:text-sm">com ficha</div>
+            <div className="relative mt-0.5 text-xs font-bold text-blue-950 md:text-sm">na vitrine</div>
           </button>
         </div>
 
@@ -1451,26 +1462,8 @@ export default function ClienteHome({
             <div className="ml-auto"><DirectoryModeSwitch mode={modo} onChange={setModo} /></div>
           </div>
 
-          {profilesError ? (
-            <div role="alert" className="mb-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-bold text-amber-800">
-              {profilesError}
-            </div>
-          ) : null}
-
-          {profilesLoading && !providers.length ? (
-            <ListPanelSkeleton label="Carregando profissionais" rows={4} showHeader={false} />
-          ) : (
-            <ListaProfissionais
-              viewerUid={currentUid}
-              mode={modo}
-              onModeChange={setModo}
-              categoriaId={catId}
-              search={busca}
-              itemsSource={providers}
-              onAbrirPerfil={onAbrirPerfil}
-              compact
-            />
-          )}
+          <ListaProfissionais key={currentUid} viewerUid={currentUid} mode={modo} onModeChange={setModo}
+            categoriaId={catId} search={busca} onAbrirPerfil={onAbrirPerfil} />
         </section>
       </div>
     </div>
@@ -1618,16 +1611,13 @@ export default function ClienteHome({
 
         <div className="p-0 bg-transparent">
           <ListaProfissionais
+            key={currentUid}
             viewerUid={currentUid}
             mode={modo}
+            onModeChange={setModo}
             categoriaId={catId}
             search={busca}
-            limit={200}
-            itemsSource={providers}
             onAbrirPerfil={onAbrirPerfil}
-            onAgendar={onAgendar}
-            showHeader={false}
-            compact
           />
         </div>
       </div>

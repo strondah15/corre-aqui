@@ -4,10 +4,11 @@ import { useEffect, useRef, useState } from 'react'
 import { auth, database } from '@/lib/firebase'
 import { createPrivateRequest, resolveContractableService } from '@/lib/privateRequests'
 import {
-  canStartWorkNow, clientAddressCoverage, DEFAULT_WORK_TIME_ZONE, describeProfessionalHours, nextWorkWindow,
+  canStartWorkNow, DEFAULT_WORK_TIME_ZONE, describeProfessionalHours, nextWorkWindow,
   SERVICE_MODES, validateWorkAppointment, workLocalDateTime, workServiceModes, WORK_REQUEST_MESSAGES,
 } from '@/lib/professionalAvailability'
 import { useProfessionalAvailability } from '@/lib/useProfessionalAvailability'
+import { fetchAccountData } from '@/lib/accountClient'
 import { AccountIcon } from './AccountNavigation'
 import ServiceLocationPicker from './ServiceLocationPicker'
 
@@ -26,7 +27,7 @@ function initialSlot(schedule, now) {
   return { date: workLocalDateTime(now + 86_400_000, timeZone).date, time: '09:00' }
 }
 
-function RequestForm({ uid, type, provider, service, availability, busy, begin, end, onCreated, onClose }) {
+function RequestForm({ uid, type, provider, service, availability, initialLocation, busy, begin, end, onCreated, onClose }) {
   const scheduled = type === 'agendamento'
   const schedule = availability.schedule
   const area = availability.area
@@ -37,11 +38,27 @@ function RequestForm({ uid, type, provider, service, availability, busy, begin, 
   const [amount, setAmount] = useState('')
   const modes = workServiceModes(area, service)
   const [selectedMode, setSelectedMode] = useState('')
-  const [place, setPlace] = useState(null)
+  const [place, setPlace] = useState(initialLocation || null)
+  const [verification, setVerification] = useState(null)
+  const [coverageRetry, setCoverageRetry] = useState(0)
   const [error, setError] = useState('')
   const mode = modes.length === 1 ? modes[0] : selectedMode
   const needsLocation = mode === 'client_address' && area?.radiusKm > 0
-  const coverage = needsLocation ? clientAddressCoverage(area, place?.point) : 'inside'
+  const providerId = provider.uid || provider.id
+  const addressKey = needsLocation && place?.request ? JSON.stringify(place.request) : ''
+  const coverage = !needsLocation ? 'inside' : !addressKey ? 'unknown'
+    : verification?.key === addressKey && verification.retry === coverageRetry ? verification.coverage : 'checking'
+  useEffect(() => {
+    if (!addressKey) return
+    const controller = new AbortController()
+    const setCoverage = (coverage) => {
+      if (!controller.signal.aborted) setVerification({ key: addressKey, retry: coverageRetry, coverage })
+    }
+    fetchAccountData(uid, '/api/professional-availability', {
+      method: 'POST', body: { professionalId: providerId, location: JSON.parse(addressKey) }, signal: controller.signal,
+    }).then(({ data }) => setCoverage(data?.coverage || 'unknown')).catch(() => setCoverage('error'))
+    return () => controller.abort()
+  }, [addressKey, coverageRetry, providerId, uid])
   const now = Date.now()
   let availabilityError = ''
   if (scheduled && !availability.agendaOpen) availabilityError = WORK_REQUEST_MESSAGES.professional_agenda_closed
@@ -78,6 +95,9 @@ function RequestForm({ uid, type, provider, service, availability, busy, begin, 
   }
 
   const hours = describeProfessionalHours(availability, now)
+  const contact = provider.allowPublicContact === true
+    ? String(provider.profissional?.whatsapp || provider.profWhats || provider.whatsapp || '').replace(/\D/g, '') : ''
+  const contactNumber = contact.length === 10 || contact.length === 11 ? '55' + contact : contact
   return <form onSubmit={send} className="space-y-4">
     <div className="border-b border-slate-200 pb-3">
       <h3 className="text-base font-black text-blue-950">{provider.nome || 'Profissional'}</h3>
@@ -89,7 +109,6 @@ function RequestForm({ uid, type, provider, service, availability, busy, begin, 
       <label className="block text-sm font-bold text-slate-900">Modalidade de atendimento
         <select value={mode} disabled={modes.length < 2} className={field} onChange={(event) => {
           setSelectedMode(event.target.value)
-          setPlace(null)
           setError('')
         }}>
           {modes.length !== 1 ? <option value="">Escolha uma opção</option> : null}
@@ -97,10 +116,20 @@ function RequestForm({ uid, type, provider, service, availability, busy, begin, 
         </select>
       </label>
       {mode === 'client_address' && area.radiusKm === 0 ? <p className="mt-1 text-xs text-slate-600">Atendimento sem limite de distância.</p> : null}
-      {needsLocation ? <p className="mt-1 text-xs text-slate-600">Até {area.radiusKm} km de {area.regionLabel}, em linha reta.</p> : null}
+      {needsLocation ? <p className="mt-1 text-xs text-slate-600">Até {area.radiusKm} km da base de atendimento, em linha reta.</p> : null}
       {mode === 'own_location' ? <p className="mt-1 text-xs text-slate-600">Combine o endereço pelo chat após a resposta do profissional.</p> : null}
     </div> : null}
-    {needsLocation ? <ServiceLocationPicker uid={uid} area={area} value={place} onChange={setPlace} /> : null}
+    {needsLocation ? <>
+      <ServiceLocationPicker uid={uid} value={place} onChange={(location) => { setPlace(location); setError(''); setCoverageRetry((value) => value + 1) }} />
+      {coverage === 'checking' ? <p role="status" className="text-xs text-slate-600">Verificando área de atendimento…</p> : null}
+      {coverage === 'inside' ? <p role="status" className="text-xs font-bold text-blue-800">Endereço dentro da área de atendimento.</p> : null}
+      {coverage === 'outside' ? <div className="text-sm text-rose-800">
+        <p role="status">{WORK_REQUEST_MESSAGES.work_address_outside_radius}</p>
+        {/^[1-9]\d{11,14}$/.test(contactNumber) ? <a className="inline-flex min-h-11 items-center font-bold text-blue-800" href={'https://wa.me/' + contactNumber} target="_blank" rel="noopener noreferrer">Consultar disponibilidade pelo WhatsApp</a> : null}
+      </div> : null}
+      {coverage === 'unknown' ? <p className="text-xs text-slate-600">{addressKey ? 'A área deste profissional ainda não pôde ser confirmada.' : 'Selecione o endereço onde o serviço será realizado.'}</p> : null}
+      {coverage === 'error' ? <p role="alert" className="text-xs text-rose-800">Não foi possível verificar a área. <button type="button" className="min-h-11 font-bold text-blue-800" onClick={() => setCoverageRetry((value) => value + 1)}>Tentar novamente</button></p> : null}
+    </> : null}
 
     {scheduled ? <section className="space-y-2 border-t border-slate-100 pt-3">
       <p className="text-sm font-bold text-slate-900">Data e horário</p>
@@ -137,7 +166,7 @@ function RequestForm({ uid, type, provider, service, availability, busy, begin, 
   </form>
 }
 
-export default function ModalAgenda({ open, onClose, profissional, servico = null, tipo = 'agendamento', onCreated }) {
+export default function ModalAgenda({ open, onClose, profissional, servico = null, tipo = 'agendamento', initialLocation, onCreated }) {
   const uid = auth.currentUser?.uid || ''
   const id = profissional?.uid || profissional?.id || ''
   const policies = useProfessionalAvailability(uid, open && id ? [id] : [])
@@ -167,7 +196,7 @@ export default function ModalAgenda({ open, onClose, profissional, servico = nul
           : policies.loading ? <p role="status" className="text-sm text-slate-600">Consultando disponibilidade…</p>
           : policies.error ? <p role="alert" className="text-sm text-rose-800">Não foi possível consultar a disponibilidade. <button type="button" className="min-h-11 font-bold text-blue-800" onClick={policies.reload}>Tentar novamente</button></p>
           : availability ? <RequestForm key={[uid, id, tipo, service.id].join(':')} uid={uid} type={tipo} provider={profissional} service={service}
-            availability={availability} busy={busy} onCreated={onCreated} onClose={onClose}
+            availability={availability} initialLocation={initialLocation} busy={busy} onCreated={onCreated} onClose={onClose}
             begin={() => { if (locked.current) return false; locked.current = true; setBusy(true); return true }}
             end={() => { locked.current = false; setBusy(false) }} />
           : <p role="alert" className="text-sm text-slate-700">Este perfil não está disponível para novas solicitações.</p>}

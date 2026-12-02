@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { onAuthStateChanged } from 'firebase/auth'
-import { onValue, ref } from '@/lib/firebaseDebug'
+import { equalTo, onValue, orderByChild, query, ref } from '@/lib/firebaseDebug'
 import { auth, database } from '@/lib/firebase'
 import { reconcilePrivateRequestInbox } from '@/lib/privateRequests'
 import { normalizePublicRequest } from '@/lib/publicRequests'
@@ -92,13 +92,18 @@ export default function CorrePainelPage({ tipo = 'inbox' }) {
       return undefined
     }
 
-    const off = onValue(ref(database, 'publicRequests'), (snap) => {
-      const raw = snap.val() || {}
-      const lista = Object.entries(raw).map(([id, pedido]) => normalizePublicRequest(id, pedido))
-      setPedidos(ordenarPedidos(lista))
-    })
+    setPedidos([])
+    const byParticipant = [null, null]
+    const off = ['criador/id', 'aceite/id'].map((participant, index) => onValue(
+      query(ref(database, 'publicRequests'), orderByChild(participant), equalTo(uid)),
+      (snap) => {
+        byParticipant[index] = snap.val()
+        const raw = { ...byParticipant[0], ...byParticipant[1] }
+        setPedidos(ordenarPedidos(Object.entries(raw).map(([id, pedido]) => normalizePublicRequest(id, pedido))))
+      },
+    ))
 
-    return () => off()
+    return () => off.forEach((stop) => stop())
   }, [tipo, uid])
 
   useEffect(() => {

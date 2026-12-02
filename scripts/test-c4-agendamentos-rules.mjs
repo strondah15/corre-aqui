@@ -82,7 +82,7 @@ assert.match(createRouteSource, /claimedClientUid && claimedClientUid !== uid/, 
 assert.match(createRouteSource, /ensureClientDirectRequestAccess\(database, uid, now\)/, 'writer exige Plano Cliente ativo e valido')
 assert.match(createRouteSource, /publicProfiles\/\$\{profissionalId\}/, 'writer exige perfil profissional publico')
 assert.match(createRouteSource, /await validateNewProfessionalWorkRequest\(/, 'writer consulta as regras vigentes do atendimento')
-assert.match(workPolicySource, /type === 'agendamento' && !policy\.agendaOpen/, 'writer respeita agenda fechada')
+assert.match(workPolicySource, /type === 'agendamento' && !agendaOpen/, 'writer respeita agenda fechada')
 assert.match(createRouteSource, /database\.ref\(\)\.update\(\{[\s\S]*privateRequests\/\$\{requestId\}[\s\S]*privateRequestInbox\/\$\{uid\}[\s\S]*privateRequestInbox\/\$\{profissionalId\}/, 'principal e indices A/B nascem no mesmo update Admin atomico')
 assert.match(createRouteSource, /status: 402/, 'falta de assinatura retorna erro comercial sem criar dados')
 assert.ok(

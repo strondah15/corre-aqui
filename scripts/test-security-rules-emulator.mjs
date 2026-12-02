@@ -6,6 +6,8 @@ import {
   initializeTestEnvironment,
 } from '@firebase/rules-unit-testing'
 import {
+  endAt,
+  endBefore,
   equalTo,
   get,
   limitToFirst,
@@ -16,6 +18,7 @@ import {
   remove,
   serverTimestamp,
   set,
+  startAt,
   update,
 } from 'firebase/database'
 import { deleteApp as deleteAdminApp, initializeApp as initializeAdminApp } from 'firebase-admin/app'
@@ -41,12 +44,13 @@ import {
 } from '../src/lib/pushDeviceRegistryServer.js'
 import { acceptsImmediateWork, buildAccountPreferenceUpdates } from '../src/lib/accountPreferences.js'
 import { accountReviewHistory, acknowledgeSupportRequest, createSupportRequest, listSupportRequests } from '../src/lib/accountSupportServer.js'
-import { readProfessionalWorkPreferences, updateProfessionalWorkPreferences, validateNewProfessionalWorkRequest } from '../src/lib/professionalAvailabilityServer.js'
+import { readProfessionalWorkPreferences, professionalCoverageArea, publicWorkAvailability, updateProfessionalWorkPreferences, validateNewProfessionalWorkRequest } from '../src/lib/professionalAvailabilityServer.js'
 import { WORK_DAYS } from '../src/lib/professionalAvailability.js'
 import { municipalServiceRegion } from '../src/lib/municipalServiceRegions.js'
 import { changeAttendanceNegotiation } from '../src/lib/attendanceNegotiationServer.js'
 import { attendanceEarning } from '../src/lib/attendanceEarnings.js'
 import { storeAttendanceProposalNotification } from '../src/lib/attendanceProposalNotifications.js'
+import { approximateServiceBase, assessPublicOrderWorkArea } from '../src/lib/serviceGeography.js'
 
 const PROJECT_ID = 'demo-corre-aqui-security'
 const rawHost = String(process.env.FIREBASE_DATABASE_EMULATOR_HOST || '')
@@ -1582,7 +1586,36 @@ try {
   await assertFails(set(ref(clientDb, confirmedPath + '/workTerms/mode'), 'remote'))
   await assertFails(get(ref(outsiderDb, confirmedPath)))
 
-  console.log('Firebase Emulator: pedidos, chat, Portfólio, negociação, preferências, suporte, push, concorrência da agenda e privacidade do raio verificados')
+  const movedBase = { lat: -23.5471, lng: -46.6235 }
+  const movedPolicy = await updateProfessionalWorkPreferences({
+    database: adminDatabase, uid: profileOwner,
+    input: { section: 'area', value: { modes: ['client_address'], radiusKm: 2 }, expectedRevision: 3, base: { source: 'map', point: movedBase } },
+  })
+  const movedArea = professionalCoverageArea(movedPolicy)
+  assert.deepEqual(movedArea.center, approximateServiceBase(movedBase))
+  assert.equal(publicWorkAvailability(movedPolicy).area.center, undefined)
+  assert.equal(assessPublicOrderWorkArea(movedArea, movedBase), '')
+  assert.equal(assessPublicOrderWorkArea(movedArea, place), 'work_address_outside_radius')
+  await assertFails(get(ref(outsiderDb, workPreferencesPath + '/base')))
+  await assertFails(set(ref(profileOwnerDb, workPreferencesPath + '/base'), movedBase))
+
+  const pagingPrefix = 'zz-geography-paging-'
+  await adminDatabase.ref().update(Object.fromEntries(Array.from({ length: 63 }, (_, index) => {
+    const id = pagingPrefix + String(index).padStart(2, '0')
+    return [`publicRequests/${id}`, { id, status: 'aberto' }]
+  })))
+  const toKeys = (snapshot) => { const keys = []; snapshot.forEach((child) => { keys.push(child.key) }); return keys }
+  const publicOrders = ref(clientDb, 'publicRequests')
+  const newestOrders = toKeys(await assertSucceeds(get(query(publicOrders, orderByChild('status'), startAt('aberto'), endAt('aberto'), limitToLast(61)))))
+  assert.equal(newestOrders[0], pagingPrefix + '02')
+  const olderOrders = toKeys(await assertSucceeds(get(query(publicOrders, orderByChild('status'), startAt('aberto'), endBefore('aberto', newestOrders[1]), limitToLast(61)))))
+  assert.deepEqual(olderOrders.filter((id) => id.startsWith(pagingPrefix)), ['00', '01', '02'].map((number) => pagingPrefix + number))
+  await assertFails(get(query(ref(anonymousDb, 'publicRequests'), orderByChild('status'), startAt('aberto'), endAt('aberto'), limitToLast(61))))
+
+  await adminDatabase.ref().update({ 'publicProfiles/zz-cursor-1': { uid: 'zz-cursor-1' }, 'publicProfiles/zz-cursor-2': { uid: 'zz-cursor-2' }, 'publicProfiles/zz-cursor-3': { uid: 'zz-cursor-3' } })
+  assert.deepEqual(toKeys(await adminDatabase.ref('publicProfiles').orderByKey().startAfter('zz-cursor-1').limitToFirst(1).get()), ['zz-cursor-2'])
+
+  console.log('Firebase Emulator: pedidos, chat, Portfólio, negociação, preferências, suporte, push, agenda, abrangência privada e cursores verificados')
 } finally {
   await deleteAdminApp(adminApp)
   await testEnv.cleanup()

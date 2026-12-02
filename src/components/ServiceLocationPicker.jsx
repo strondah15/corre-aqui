@@ -1,14 +1,22 @@
 'use client'
 
+import dynamic from 'next/dynamic'
 import { useEffect, useRef, useState } from 'react'
 import { auth, database } from '@/lib/firebase'
 import { get, limitToLast, query, ref } from '@/lib/firebaseDebug'
-import { clientAddressCoverage, serviceCoordinates, WORK_REQUEST_MESSAGES } from '@/lib/professionalAvailability'
+import { serviceCoordinates } from '@/lib/professionalAvailability'
 
-export default function ServiceLocationPicker({ uid, area, value, onChange }) {
-  const [addresses, setAddresses] = useState([])
+const ServicePointMap = dynamic(() => import('./ServicePointMap'), {
+  ssr: false,
+  loading: () => <p role="status" className="py-2 text-sm text-slate-600">Carregando mapa…</p>,
+})
+const link = 'min-h-11 px-1 text-sm font-bold text-blue-800 disabled:opacity-50'
+
+export default function ServiceLocationPicker({ uid, value, onChange, label = 'Local do atendimento', mapCenter }) {
+  const [list, setList] = useState(null)
   const [error, setError] = useState('')
   const [locating, setLocating] = useState(false)
+  const [mapOpen, setMapOpen] = useState(false)
   const active = useRef(false)
 
   useEffect(() => {
@@ -18,9 +26,11 @@ export default function ServiceLocationPicker({ uid, area, value, onChange }) {
     if (uid && user?.uid === uid) {
       get(query(ref(database, 'enderecos/' + uid), limitToLast(25))).then((snapshot) => {
         if (disposed || auth.currentUser !== user) return
-        setAddresses(Object.entries(snapshot.val() || {}).map(([id, address]) => ({
-          id, label: address?.nomeLocal || address?.nome || 'Endereço salvo', point: serviceCoordinates(address),
-        })))
+        setList({ uid, rows: Object.entries(snapshot.val() || {}).map(([id, address]) => ({
+          id,
+          label: [address?.nomeLocal || address?.nome || 'Endereço salvo', address?.rua, address?.cidade].filter(Boolean).join(' · '),
+          point: serviceCoordinates(address),
+        })) })
       }).catch(() => {
         if (!disposed && auth.currentUser === user) setError('Não foi possível consultar seus endereços salvos.')
       })
@@ -36,36 +46,45 @@ export default function ServiceLocationPicker({ uid, area, value, onChange }) {
     navigator.geolocation.getCurrentPosition(({ coords }) => {
       if (!active.current || auth.currentUser !== user || user?.uid !== uid) return
       const point = serviceCoordinates({ lat: coords.latitude, lng: coords.longitude })
-      if (point) onChange({ point, request: { point } })
-      else setError('Não conseguimos identificar a posição. Escolha um endereço salvo.')
+      if (point) onChange({ label: 'Posição atual', source: 'gps', request: { point } })
+      else setError('Não conseguimos identificar a posição. Escolha um endereço salvo ou marque o mapa.')
       setLocating(false)
     }, () => {
       if (!active.current || auth.currentUser !== user) return
-      setError('Não foi possível usar sua localização. Confira a permissão ou escolha um endereço salvo.')
+      setError('Não foi possível usar sua localização. Escolha um endereço ou marque o mapa.')
       setLocating(false)
-    }, { timeout: 8000, maximumAge: 30_000 })
+    }, { enableHighAccuracy: true, timeout: 8000, maximumAge: 30_000 })
   }
 
-  const coverage = clientAddressCoverage(area, value?.point)
+  const addresses = list?.uid === uid ? list.rows : []
+  const selectedId = value?.request.addressId || (value?.request.point ? 'selected-point' : '')
   return <section className="space-y-2 border-t border-slate-100 pt-3">
-    <label className="block text-sm font-bold text-slate-900">Local do atendimento
+    <label className="block text-sm font-bold text-slate-900">{label}
       <select className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-2 text-sm text-slate-900" disabled={locating}
-        value={value?.request.addressId || (value?.request.point ? 'current-position' : '')}
+        value={selectedId}
         onChange={(event) => {
+          if (event.target.value === 'selected-point') return
           const address = addresses.find(({ id }) => id === event.target.value)
-          onChange(address?.point ? { point: address.point, request: { addressId: address.id } } : null)
+          onChange(address?.point ? { label: address.label, source: 'address', request: { addressId: address.id } } : undefined)
         }}>
         <option value="">Escolha um endereço salvo</option>
-        {value?.request.point ? <option value="current-position">Posição atual</option> : null}
+        {value?.request.point ? <option value="selected-point">{value.label}</option> : null}
+        {value?.request.addressId && !addresses.some(({ id }) => id === value.request.addressId)
+          ? <option value={value.request.addressId}>{value.label}</option> : null}
         {addresses.map((address) => <option key={address.id} value={address.id} disabled={!address.point}>
-          {address.label}{address.point ? '' : ' · sem localização'}
+          {address.label}{address.point ? '' : ' · sem ponto no mapa'}
         </option>)}
       </select>
     </label>
-    <button type="button" onClick={usePosition} disabled={locating} className="min-h-11 text-sm font-bold text-blue-800 disabled:opacity-50">{locating ? 'Consultando localização…' : 'Usar minha posição atual'}</button>
+    <div className="flex flex-wrap gap-x-3">
+      <button type="button" onClick={usePosition} disabled={locating} className={link}>{locating ? 'Consultando localização…' : 'Usar posição atual'}</button>
+      <button type="button" onClick={() => setMapOpen((open) => !open)} aria-expanded={mapOpen} className={link}>{mapOpen ? 'Fechar mapa' : 'Marcar no mapa'}</button>
+    </div>
+    {mapOpen ? <ServicePointMap center={mapCenter} onSelect={(point) => {
+      if (auth.currentUser?.uid !== uid) return
+      onChange({ label: 'Ponto marcado no mapa', source: 'map', request: { point } })
+      setMapOpen(false)
+    }} /> : null}
     {error ? <p role="alert" className="text-xs text-rose-800">{error}</p> : null}
-    {coverage === 'outside' ? <p role="alert" className="text-xs font-bold text-rose-800">{WORK_REQUEST_MESSAGES.work_address_outside_radius}</p> : null}
-    {coverage === 'inside' ? <p role="status" className="text-xs font-semibold text-emerald-800">Local dentro da área de atendimento.</p> : null}
-    <p className="text-xs leading-relaxed text-slate-600">A localização é usada para verificar a área. Combine os detalhes do endereço pelo chat.</p>
   </section>
 }

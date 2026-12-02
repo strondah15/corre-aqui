@@ -20,7 +20,6 @@ import {
   getIfReadable,
   query,
   orderByChild,
-  equalTo,
   limitToLast,
   runTransaction,
 } from '@/lib/firebaseDebug'
@@ -32,7 +31,6 @@ import {
   getPublicAvailabilityEligibility,
   PUBLIC_AVAILABILITY_HEARTBEAT_MS,
 } from '@/lib/publicAvailability'
-import { normalizePublicRequest } from '@/lib/publicRequests'
 import { createClaimUiCheck, removePublicRequestCard, replacePublicRequestCards } from '@/lib/publicRequestClaimUi'
 import { deletePublicRequest, synchronizePublicRequest } from '@/lib/pedidoProjectionClient'
 import { subscribeParticipantAgendamentos } from '@/lib/agendamentos'
@@ -70,6 +68,9 @@ import { useActiveAttendancePricing, useAttendanceEarnings } from '@/hooks/useAt
 import { useNotificationFeed } from '@/components/NotificationFeedProvider'
 import { AccountProfileMenu } from '@/components/AccountNavigation'
 import { acceptsImmediateWork } from '@/lib/accountPreferences'
+import { canStartWorkNow } from '@/lib/professionalAvailability'
+import { classifyPublicOrderArea, ORDER_AREA_LABELS, ORDER_AREA_PRIORITY, publicOrderPosition } from '@/lib/serviceGeography'
+import { openOrderPageQuery, readOpenOrderPage, useOwnOrderPolicy } from '@/lib/publicOrderFeed'
 import AttendanceEarningsPanel from '@/components/AttendanceEarningsPanel'
 
 import StatusFluxoServico from '@/components/StatusFluxoServico'
@@ -158,6 +159,9 @@ const DEBUG_PUBLIC_REQUESTS = process.env.NODE_ENV !== 'production'
 const LIST_STATE_PREFIX = 'correAqui:listState:v2'
 const LIST_RETURN_FLAG = 'correAqui:returningToList'
 const PEDIDOS_PAGE_SIZE = 10
+const RECENT_DIRECTORY_PROFILE_LIMIT = 48
+const ONLINE_PROFILE_LIMIT = 48
+const EMPTY_PAGE_HISTORY = []
 const PEDIDO_NOVO_MS = 24 * 60 * 60 * 1000
 const PEDIDO_RECENTE_MS = 3 * 24 * 60 * 60 * 1000
 const PEDIDO_ANTIGO_MS = 7 * 24 * 60 * 60 * 1000
@@ -1332,6 +1336,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
   const [usuarioSelecionado, setUsuarioSelecionado] = useState(null)
   const [agendaClienteUser, setAgendaClienteUser] = useState(null)
   const [agendaClienteService, setAgendaClienteService] = useState(null)
+  const [directoryLocation, setDirectoryLocation] = useState(null)
   const [agendaClienteType, setAgendaClienteType] = useState('agendamento')
   const [privateRequestsRaw, setPrivateRequests] = useState([])
   const { orders: pedidosParticipantes, requests: privateRequests } = useActiveAttendancePricing(
@@ -1381,6 +1386,12 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
   const [abrindoPedidoId, setAbrindoPedidoId] = useState(null)
   const [pedidosRenderLimit, setPedidosRenderLimit] = useState(PEDIDOS_PAGE_SIZE)
   const [pedidosFreshnessNow, setPedidosFreshnessNow] = useState(() => Date.now())
+  const [orderPage, setOrderPage] = useState(null)
+  const [orderPageStatus, setOrderPageStatus] = useState(null)
+  const publicPageHistory = orderPage?.uid === meuId ? orderPage.history : EMPTY_PAGE_HISTORY
+  const publicPageCursor = publicPageHistory.at(-1) || ''
+  const olderOrdersCursor = orderPageStatus?.uid === meuId && orderPageStatus.cursor === publicPageCursor ? orderPageStatus.older : ''
+  const currentWorkPolicy = useOwnOrderPolicy(meuId, authReady && modoApp === 'corre' && !openPerfil)
 
   const [aceitandoId, setAceitandoId] = useState(null)
   const [excluindoId, setExcluindoId] = useState(null)
@@ -2392,9 +2403,6 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     }
   }, [pedidosParticipantes, meuId])
 
-  /* =======================
-     3) Ler pedidos
-  ======================= */
   useEffect(() => {
     if (!authReady) {
       setCorres([])
@@ -2414,19 +2422,12 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     setLoadingPedidos(true)
     setErroPedidos(null)
 
-    const pedidosRef = query(
-      ref(database, 'publicRequests'),
-      orderByChild('status'),
-      equalTo(ATENDIMENTO_STATUS.ABERTO),
-    )
-
     const off = onValue(
-      pedidosRef,
+      openOrderPageQuery(database, publicPageCursor),
       (snap) => {
-        const raw = snap.val() || {}
-        const lista = replacePublicRequestCards(
-          Object.entries(raw).map(([id, item]) => normalizeLocal(normalizePublicRequest(id, item)))
-        )
+        const { orders, older } = readOpenOrderPage(snap)
+        setOrderPageStatus({ uid: meuId, cursor: publicPageCursor, older })
+        const lista = replacePublicRequestCards(orders.map(normalizeLocal))
 
         // ✅ BOOST primeiro
         lista.sort((a, b) => {
@@ -2472,16 +2473,18 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     )
 
     return () => off()
-  }, [authReady, meuId, showToast])
+  }, [authReady, meuId, publicPageCursor, showToast])
 
   /* =======================
      4) Ler /publicAvailability (online)
   ======================= */
   useEffect(() => {
     setPublicAvailabilityStatus({ loaded: false, error: '' })
+    setUsersObj({})
+    if (!meuId) return
     debugPresence('lendo disponibilidade publica', { path: 'publicAvailability', origem: 'Mapadinamico' })
     const off = onValue(
-      ref(database, 'publicAvailability'),
+      query(ref(database, 'publicAvailability'), orderByChild('lastSeen'), limitToLast(ONLINE_PROFILE_LIMIT)),
       (snap) => {
         const raw = snap.val() || {}
         debugPresence('total bruto de children em /publicAvailability', {
@@ -2498,7 +2501,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
       }
     )
     return () => off()
-  }, [])
+  }, [meuId])
 
   useEffect(() => {
     if (!meuId || modoApp !== 'cliente') {
@@ -2576,7 +2579,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
 
     setRegisteredUsersStatus({ loaded: false, error: '' })
     const off = onValue(
-      query(ref(database, 'publicProfiles'), limitToLast(300)),
+      query(ref(database, 'publicProfiles'), orderByChild('updatedAt'), limitToLast(RECENT_DIRECTORY_PROFILE_LIMIT)),
       (snap) => {
         setRegisteredUsersObj(snap.val() || {})
         setRegisteredUsersStatus({ loaded: true, error: '' })
@@ -2841,11 +2844,14 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
         buscaTerm,
         now: pedidosFreshnessNow,
       }))
-      .sort((a, b) => comparePedidosDisponiveis(a, b, meuUserNode, pedidosFreshnessNow))
-  }, [corres, pedidosParticipantes, filtro, buscaTerm, meuId, categoriaFiltro, isProfissional, meuUserNode, pedidosFreshnessNow])
+      .map((pedido) => filtro === 'abertos' ? { ...pedido, geoCoverage: classifyPublicOrderArea(currentWorkPolicy?.orderArea, publicOrderPosition(pedido)) } : pedido)
+      .sort((a, b) => (ORDER_AREA_PRIORITY[a.geoCoverage] ?? 1) - (ORDER_AREA_PRIORITY[b.geoCoverage] ?? 1)
+        || comparePedidosDisponiveis(a, b, meuUserNode, pedidosFreshnessNow))
+  }, [corres, pedidosParticipantes, filtro, buscaTerm, meuId, categoriaFiltro, isProfissional, meuUserNode, pedidosFreshnessNow, currentWorkPolicy])
 
   const watchOpenOrders = authReady && meuId && notificationFeed.uid === meuId
-    && modoApp === 'corre' && tab === 'corre' && filtro === 'abertos' && !loadingPedidos && !erroPedidos
+    && modoApp === 'corre' && tab === 'corre' && filtro === 'abertos' && !publicPageCursor && !openPerfil && !loadingPedidos && !erroPedidos
+    && orderPageStatus?.uid === meuId && orderPageStatus.cursor === publicPageCursor
 
   useEffect(() => {
     if (!watchOpenOrders) return undefined
@@ -2854,9 +2860,10 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
 
   useEffect(() => {
     if (!watchOpenOrders) return
-    const eligible = acceptsImmediateWork(meuUserProfile) ? corresFiltrados : []
+    const eligible = currentWorkPolicy && acceptsImmediateWork(meuUserProfile) && canStartWorkNow(currentWorkPolicy.schedule, pedidosFreshnessNow)
+      ? corresFiltrados.filter((pedido) => pedido.geoCoverage === 'inside') : []
     observeOpenOrders(meuId, corres, new Set(eligible.map((pedido) => pedido.id)))
-  }, [corres, corresFiltrados, meuId, meuUserProfile, observeOpenOrders, watchOpenOrders])
+  }, [corres, corresFiltrados, currentWorkPolicy, meuId, meuUserProfile, observeOpenOrders, pedidosFreshnessNow, watchOpenOrders])
 
   useEffect(() => {
     if (!DEBUG_PUBLIC_REQUESTS || !authReady || !meuId) return
@@ -2896,7 +2903,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
 
   useEffect(() => {
     setPedidosRenderLimit(PEDIDOS_PAGE_SIZE)
-  }, [filtro, categoriaFiltro, buscaTerm])
+  }, [filtro, categoriaFiltro, buscaTerm, publicPageCursor])
 
   const pedidosAntigosOcultosCount = useMemo(() => {
     if (filtro === 'meus' || filtro === 'finalizados') return 0
@@ -3642,7 +3649,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     }
   }, [abrirChatFocado, modoApp, navigateOnce, showToast, tab])
 
-  const abrirPerfilCliente = useCallback((u) => {
+  const abrirPerfilCliente = useCallback((u, location = null) => {
     if (!u) {
       setOpenProfileMenu(true)
       return
@@ -3651,6 +3658,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     setUsuarioSelecionado(u)
 
     const uidPerfil = u?.uid || u?.id || u?.profissionalId
+    setDirectoryLocation(location ? { owner: meuId, professional: uidPerfil, value: location } : null)
     if (uidPerfil) {
       get(ref(database, `publicProfiles/${uidPerfil}`))
         .then((snap) => {
@@ -3659,7 +3667,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
 
           setUsuarioSelecionado((current) => {
             const currentUid = current?.uid || current?.id || current?.profissionalId
-            if (currentUid && currentUid !== uidPerfil) return current
+            if (auth.currentUser?.uid !== meuId || !currentUid || currentUid !== uidPerfil) return current
 
             const profile = full.profile || {}
             const catalogMetadata = publicPortfolioMetaObj?.[uidPerfil]
@@ -3711,7 +3719,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
         u?.profile?.descricao ||
         'Ficha selecionada.',
     })
-  }, [publicPortfolioMetaObj, publicPortfolioObj, showToast])
+  }, [meuId, publicPortfolioMetaObj, publicPortfolioObj, showToast])
 
   const confirmarAcessoContratacaoDireta = useCallback(async () => {
     try {
@@ -4309,7 +4317,6 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
               onlineError={publicAvailabilityStatus.error || registeredUsersStatus.error}
               registeredUsers={registeredUsers}
               profilesLoading={!registeredUsersStatus.loaded}
-              profilesError={registeredUsersStatus.error}
               publicPortfolio={publicPortfolioObj}
               publicPortfolioMeta={publicPortfolioMetaObj}
               portfolioLoading={!publicPortfolioStatus.loaded || !registeredUsersStatus.loaded}
@@ -4594,6 +4601,9 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
                             </span>
                           ) : null}
                         </div>
+                        {filtro === 'abertos' && ORDER_AREA_LABELS[p.geoCoverage] ? (
+                          <p className="mt-1 text-[11px] font-bold text-slate-600">{ORDER_AREA_LABELS[p.geoCoverage]}</p>
+                        ) : null}
 
                         <div className="mt-2 line-clamp-2 min-h-[40px] break-words text-[17px] font-black leading-[1.12] text-slate-950 md:text-[18px]">
                           {tituloPedido}
@@ -4639,7 +4649,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
                             aria-busy={abrindoEstePedido}
                             type="button"
                           >
-                            {abrindoEstePedido ? 'Abrindo...' : aceitandoId === p.id ? '...' : 'Aceitar'}
+                            {abrindoEstePedido ? 'Abrindo...' : aceitandoId === p.id ? '...' : p.geoCoverage === 'outside' ? 'Ver pedido' : 'Aceitar'}
                           </button>
                         ) : (
                           <span className="min-h-[38px] min-w-[48px] flex-1 rounded-[13px] bg-slate-100 px-1 py-2 text-center text-[9px] font-black uppercase tracking-[0.06em] text-slate-600 ring-1 ring-slate-200 min-[390px]:min-w-[52px] min-[390px]:px-1.5 min-[390px]:text-[9.5px] md:min-w-[58px] md:px-2">
@@ -4869,7 +4879,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
                           data-tutorial="aceitar-pedido"
                           className={`${btnPrimary} disabled:opacity-60`}
                           onClick={() => aceitarCorre(p)}
-                          disabled={aceitandoId === p.id}
+                          disabled={aceitandoId === p.id || p.geoCoverage === 'outside'}
                           type="button"
                         >
                           {aceitandoId === p.id ? 'Aceitando…' : 'Aceitar'}
@@ -4913,10 +4923,16 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
                     >
                       Carregar mais pedidos
                     </button>
-                  ) : (
-                    <div className="text-xs font-bold text-slate-500">Todos os pedidos foram carregados.</div>
-                  )}
+                  ) : null}
                 </div>
+              ) : null}
+              {filtro === 'abertos' && !loadingPedidosVisivel && !erroPedidosVisivel && (olderOrdersCursor || publicPageHistory.length) ? (
+                <nav aria-label="Páginas de pedidos abertos" className="col-span-full flex flex-wrap justify-center gap-x-4 border-t border-slate-200 pt-2">
+                  {publicPageHistory.length ? <button type="button" className="min-h-11 text-sm font-bold text-blue-800"
+                    onClick={() => setOrderPage({ uid: meuId, history: publicPageHistory.slice(0, -1) })}>Página mais recente</button> : null}
+                  {olderOrdersCursor ? <button type="button" className="min-h-11 text-sm font-bold text-blue-800"
+                    onClick={() => setOrderPage({ uid: meuId, history: [...publicPageHistory, olderOrdersCursor] })}>Pedidos anteriores</button> : null}
+                </nav>
               ) : null}
             </div>
           </div>
@@ -5580,6 +5596,8 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
           profissional={agendaClienteUser}
           servico={agendaClienteService}
           tipo={agendaClienteType}
+          initialLocation={directoryLocation?.owner === meuId && directoryLocation.professional === (agendaClienteUser.uid || agendaClienteUser.id)
+            ? directoryLocation.value : undefined}
           onCreated={(request) => {
             if (agendaClienteType === 'pedido_direto') setClientePainelBaixo('meusPedidos')
             showToast({ type: 'success', title: 'Solicitação enviada', message: request.profissionalNome + ' recebeu sua solicitação.' })

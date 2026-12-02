@@ -4,6 +4,9 @@ import { getAuthenticatedUid, getCommercialDatabase, safeText } from '@/lib/comm
 import { createPublicationStamp } from '@/lib/pedidoPublication'
 import { buildPublicRequest } from '@/lib/publicRequests'
 import { NEGOTIATION_VERSION } from '@/lib/attendancePricing'
+import { WORK_REQUEST_MESSAGES } from '@/lib/professionalAvailability'
+import { resolveServiceLocation } from '@/lib/professionalAvailabilityServer'
+import { publicOrderPosition } from '@/lib/serviceGeography'
 import {
   canCreateClientOrder,
   getClientSubscriptionStatus,
@@ -27,14 +30,7 @@ function safeNumber(value) {
   return Number.isFinite(number) ? number : null
 }
 
-function safeLocation(value) {
-  const lat = safeNumber(value?.lat ?? value?.latitude)
-  const lng = safeNumber(value?.lng ?? value?.longitude)
-  if (lat == null || lng == null || lat < -90 || lat > 90 || lng < -180 || lng > 180) return null
-  return { lat, lng }
-}
-
-function orderPayload({ input, id, uid, name, now }) {
+function orderPayload({ input, id, uid, name, now, local }) {
   const titulo = limitedText(input?.titulo || '(sem título)', 100) || '(sem título)'
   const descricao = limitedText(input?.descricao, 500)
   return {
@@ -50,7 +46,7 @@ function orderPayload({ input, id, uid, name, now }) {
     categoriaLabel: limitedText(input?.categoriaLabel || 'Serviços gerais', 100),
     status: 'aberto',
     atendimento: { negociacao: { versao: NEGOTIATION_VERSION, revisao: 0 } },
-    local: safeLocation(input?.local),
+    local,
     criador: { id: uid, nome: limitedText(name || 'Cliente', 80) || 'Cliente' },
     urgencia: limitedText(input?.urgencia || 'normal', 100).toLowerCase(),
     emergencia: input?.emergencia === true,
@@ -94,6 +90,12 @@ export async function POST(request) {
       }, { status: 400, headers })
     }
     const database = getCommercialDatabase()
+    const input = body?.order || {}
+    const selectedLocation = Object.hasOwn(input, 'serviceLocation')
+    const local = selectedLocation ? await resolveServiceLocation(database, uid, input.serviceLocation) : publicOrderPosition(input)
+    if (selectedLocation && !local) {
+      return NextResponse.json({ ok: false, error: 'work_address_required', message: WORK_REQUEST_MESSAGES.work_address_required }, { status: 400, headers })
+    }
     const now = Date.now()
     lockRef = await acquireLock(database, uid, requestId, now)
 
@@ -140,7 +142,7 @@ export async function POST(request) {
 
     const id = database.ref('pedidos').push().key
     const name = safeText(account?.profile?.nome || account?.nome || account?.displayName || 'Cliente')
-    const payload = orderPayload({ input: body?.order || {}, id, uid, name, now })
+    const payload = orderPayload({ input, id, uid, name, now, local })
     const publication = buildPublicRequest(payload)
     const stamp = createPublicationStamp({ pedido: payload, pedidoId: id, now })
     payload.publicacao = stamp
