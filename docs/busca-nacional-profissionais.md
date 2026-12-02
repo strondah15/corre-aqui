@@ -1,5 +1,35 @@
 # Busca nacional de profissionais
 
+## Beta inicial no Spark
+
+Em 02/12/2026, a ativação do índice nacional foi adiada. O projeto `corre-aqui-staging` retornou `billingEnabled=false` e ponteiro vazio. O Preview usa a busca de transição quando `professionalSearchIndexV1/active` está vazio. A descoberta inicial consulta até 17 fichas públicas. Cada consulta paginada lê até 41 fichas por chave, processa até 40 e retorna até 12 resultados. **Ver todos os profissionais** mantém a navegação entre regiões. Um perfil relevante que venha depois na ordem do banco pode aparecer numa página posterior.
+
+A transição pesquisa nome, especialidade, categoria e título e descrição dos serviços ativos. Com um endereço selecionado, classifica o resultado conforme o raio e a modalidade do serviço correspondente. A ordenação geográfica vale dentro da página. Endereços salvos são consultados sob o UID autenticado. A resposta traz o grupo de cobertura e os dados públicos do perfil, sem devolver a base privada nem as coordenadas do cliente.
+
+| Fluxo | Dependência no beta |
+| --- | --- |
+| Login Google e notificações FCM | Firebase Auth e Cloud Messaging |
+| Busca de transição, pedidos, agenda e catálogo | Firebase Realtime Database e APIs Next.js no Preview |
+| Novos áudios e imagens do chat | RTDB. Um arquivo de 900 KiB pode ocupar cerca de 1,23 MB em base64 por download. Medir o impacto da abertura e reabertura de conversas. |
+| Fotos de perfil e Portfólio 2.0 | Integração ImgBB já existente. Depende da configuração e da disponibilidade do provedor. |
+| Índice nacional e seus gatilhos | Carga privada e Cloud Functions. A instalação fica para a etapa futura com Blaze. |
+
+O Spark permite 100 conexões simultâneas por banco, 1 GB armazenado e 10 GB de download por mês. Uma conexão pode corresponder a uma aba, dispositivo ou servidor com sessão do RTDB aberta. O Cloud Storage do Firebase exige Blaze até para buckets antigos. Na homologação, conferir as mídias antigas que ainda apontem para um bucket Firebase. [Preços e limites do Firebase](https://firebase.google.com/pricing/) · [Requisitos do Cloud Storage](https://firebase.google.com/docs/storage/faqs-storage-changes-announced-sept-2024)
+
+### Sinais para reavaliar o Blaze
+
+| Indicador | Referência inicial |
+| --- | --- |
+| Conexões do RTDB | Picos recorrentes de 70 conexões simultâneas |
+| Dados armazenados | Uso de 0,8 GB ou projeção de atingir 1 GB no mês seguinte |
+| Downloads do RTDB | Projeção de 8 GB no ciclo mensal da franquia |
+| Latência da busca | p95 acima de 800 ms na rede móvel em rodadas repetidas |
+| Relevância e crescimento | Perfis de referência ficam após a primeira página em mais de 10% das consultas do roteiro fixo, ou a entrada de novas regiões torna isso recorrente |
+
+Os limiares são operacionais e podem ser ajustados após medir o beta. Acompanhar semanalmente a aba **Uso** do Realtime Database e em dias de rodada de testes. Usar o inspetor de rede para registrar duração, códigos HTTP e tamanho da resposta da busca no Android, com e sem texto e endereço. Contabilizar páginas até a primeira correspondência esperada. Essas medições do navegador cobrem a resposta da API. Para os bytes do Firebase, comparar a série de downloads do painel e usar o profiler do RTDB em rodadas curtas de busca e chat. Registrar somente totais, sem termos, endereços nem UIDs. [Monitoramento de uso do RTDB](https://firebase.google.com/docs/database/usage/monitor-usage)
+
+Uma queda de relevância aponta para ativação do índice. Se o crescimento vier principalmente de mídia ou conexões, dimensionar esses fluxos antes de estimar o benefício do índice. Retomar a instalação somente após decisão sobre custo, faturamento e identidade de execução no Staging.
+
 ## Fluxo de consulta
 
 A API autenticada consulta `professionalSearchIndexV1`, uma projeção privada no mesmo Firebase Realtime Database. As fontes de verdade são o perfil público, o catálogo ativo, o marcador de portfólio e a área de atendimento. A busca lê endereços salvos somente no caminho do usuário autenticado.
@@ -28,7 +58,7 @@ Os sinais de presença e de disponibilidade imediata são consultados ao montar 
 
 A remoção do perfil público ou de um serviço os retira da nova geração. O armazenamento de gerações antigas e blocos compartilhados permite concluir buscas abertas. Manter os blocos durante a ativação e as verificações. Uma coleta futura deve calcular os blocos referenciados pela geração ativa e pelas gerações que possam ter cursores vigentes, além de preservar uma margem operacional após a substituição. Executar essa coleta em operação separada, com relatório prévio e atualizador pausado ou exclusão mútua com a publicação. Os dados de origem ficam fora do escopo de coleta.
 
-## Ativação no Staging
+## Ativação futura no Staging
 
 1. Usar exclusivamente `corre-aqui-staging`, instância `corre-aqui-staging-default-rtdb` em `us-central1`. O preflight de 01/12 confirmou ausência de faturamento vinculado, Cloud Functions v2 desabilitada e ponteiro vazio. Antes de instalar, confirmar Blaze autorizado, APIs de Functions, Cloud Run, Eventarc, Cloud Build e Artifact Registry, permissões de deploy e identidade de execução exclusiva desse projeto. A identidade precisa ler as cinco fontes e gravar a projeção. [Eventos do RTDB](https://firebase.google.com/docs/functions/database-events) · [Faturamento de Cloud Functions](https://firebase.google.com/docs/functions/faq-and-troubleshooting) · [Permissões do Eventarc](https://docs.cloud.google.com/eventarc/standard/docs/functions/roles-permissions)
 2. Conferir a negação padrão das Rules publicadas para a nova raiz privada. As leituras da arquitetura usam chaves conhecidas e o índice nativo dessas chaves. [Indexação do Realtime Database](https://firebase.google.com/docs/database/security/indexing-data)
@@ -41,6 +71,7 @@ As Rules remotas têm negação na raiz, sem curinga ou exceção para a projeç
 ## Validação reproduzível
 
 ```powershell
+npm.cmd run test:professional-search
 npm.cmd run test:professional-search-index
 npm.cmd run test:professional-search-index:emulator
 npm.cmd run benchmark:professional-search

@@ -4,13 +4,14 @@ import { listPublicProfessionalServices } from './professionalServiceCatalog.js'
 import { classifyServiceSearch } from './serviceGeography.js'
 import { workServiceModes, WorkAvailabilityError } from './professionalAvailability.js'
 import { isWorkIdentity, professionalCoverageArea, publicWorkAvailability, readProfessionalWorkPreferences, resolveServiceLocation } from './professionalAvailabilityServer.js'
-import { normalizeProfessionalSearch, scoreProfessionalSearch, sortProfessionalSearchResults } from './professionalSearch.js'
+import { normalizeProfessionalSearch, PROFESSIONAL_SEARCH_GROUPS, scoreProfessionalSearch, sortProfessionalSearchResults } from './professionalSearch.js'
 import { directoryPublicRow, isSearchCategoryMatch, profileSearchFields, serviceSearchFields, supportsSearchMode } from './professionalSearchProfile.js'
 
 const SCAN_LIMIT = 40
 const DISCOVERY_SCAN_LIMIT = 16
 const READ_CONCURRENCY = 6
 const PAGE_SIZE = 12
+const groupOrder = new Map(PROFESSIONAL_SEARCH_GROUPS.map(([group], position) => [group, position]))
 
 export function checkedProfessionalSearchInput(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)
@@ -44,7 +45,6 @@ async function searchProfile(database, candidate, input, point, now) {
       service,
       score: scoreProfessionalSearch(terms, [...fields, ...serviceSearchFields(service)]),
     })).filter(({ score }) => score !== null)
-    .sort((a, b) => b.score - a.score || a.service.id.localeCompare(b.service.id))
   if (profileScore === null && !services.length) return null
 
   const [record, presenceSnapshot, immediateSnapshot] = await Promise.all([
@@ -57,16 +57,20 @@ async function searchProfile(database, candidate, input, point, now) {
     acceptsImmediate: immediateSnapshot.val(),
   })
   const area = professionalCoverageArea(record)
-  const modes = catalog ? [...new Set(services.flatMap(({ service }) => workServiceModes(area, service)))] : workServiceModes(area)
-  const geography = classifyServiceSearch(area, point, modes)
-  const matchedService = services.find(({ score }) => profileScore === null || score > profileScore)?.service
+  const best = services.map((match) => {
+    const modes = workServiceModes(area, match.service)
+    return { ...match, modes, geography: classifyServiceSearch(area, point, modes) }
+  }).sort((a, b) => groupOrder.get(a.geography.group) - groupOrder.get(b.geography.group)
+    || b.score - a.score || a.service.id.localeCompare(b.service.id))[0]
+  const modes = best?.modes ?? (catalog ? [] : workServiceModes(area))
+  const matchedService = best && (profileScore === null || best.score > profileScore) ? best.service : null
   return {
-    ...geography,
+    ...(best?.geography ?? classifyServiceSearch(area, point, modes)),
     ...directoryPublicRow(profile, readiness, mode, presenceSnapshot.val(), now),
     ...(matchedService ? { matchedService: { id: matchedService.id, title: matchedService.nome } } : {}),
     workAvailability: availability,
     hasOwnLocation: modes.includes('own_location'),
-    score: Math.max(profileScore || 0, services[0]?.score || 0),
+    score: best?.score ?? profileScore ?? 0,
   }
 }
 

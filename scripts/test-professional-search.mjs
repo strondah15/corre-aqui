@@ -161,6 +161,31 @@ test('busca com endereço de outro bairro ou cidade prioriza cobertura, sem omit
   assert.equal(sortProfessionalSearchResults(result.results[0], result.results[2]) < 0, true)
 })
 
+test('cobertura e serviço exibido usam a mesma modalidade na busca de transição', async () => {
+  const database = mockDatabase({
+    publicProfiles: { provider: makeProfile('provider') },
+    'professionalServices/provider': {
+      shop: canonical('shop', { nome: 'Calibração de microscópio', atendeDomicilio: false }),
+      visit: canonical('visit', { nome: 'Manutenção de laboratório', descricao: 'Calibração de microscópio' }),
+    },
+    'professionalWorkPreferences/provider': {
+      area: { modes: ['own_location', 'client_address'], radiusKm: 2 }, base: point,
+    },
+  })
+  const query = 'microscópio'
+  const [withoutAddress] = (await search(database, { query })).results
+  assert.equal(withoutAddress.matchedService.id, 'shop')
+  assert.equal(withoutAddress.group, 'unconfirmed')
+
+  const [nearby] = (await search(database, { query, location: { point } })).results
+  assert.equal(nearby.matchedService.id, 'visit')
+  assert.equal(nearby.group, 'in_area')
+
+  const [outside] = (await search(database, { query, location: { point: far } })).results
+  assert.equal(outside.matchedService.id, 'visit')
+  assert.equal(outside.group, 'outside')
+})
+
 test('preferência de base de atendimento usa endereço próprio, persiste referência aproximada e mantém revisão', async () => {
   const database = mockDatabase({ 'publicProfiles/worker': makeProfile('worker'), 'enderecos/worker/home': point, 'enderecos/another/other': far })
   const setBase = (base, expectedRevision = 0) => updateProfessionalWorkPreferences({

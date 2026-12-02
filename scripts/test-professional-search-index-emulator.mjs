@@ -45,6 +45,31 @@ try {
     updates['professionalServices/' + uid] = benchmarkSource('professionalServices/' + uid)
   }
   await database.ref().update(updates)
+  assert.equal(await store.pointer(), null)
+  const suggestions = await search({ view: 'discover' })
+  assert.equal(suggestions.results.length, 12)
+  assert.equal(suggestions.cursor, null)
+  const byCategory = await search({ query: 'eletricista', categoryId: 'reparos' })
+  assert.ok(byCategory.results.length > 0)
+  const seen = new Set()
+  let cursor = ''
+  for (let page = 0; page < 8; page++) {
+    const result = await search({ ...input, cursor })
+    for (const hit of result.results) {
+      assert.equal(seen.has(hit.uid), false)
+      seen.add(hit.uid)
+      if (hit.uid === BEST_UID) {
+        assert.equal(hit.group, 'in_area')
+        assert.equal(hit.matchedService?.title, 'Reparo de telescópio')
+      }
+    }
+    if (!result.cursor) break
+    cursor = result.cursor
+  }
+  assert.ok(seen.has(BEST_UID), 'catalog search finds a relevant profile across transition pages')
+  await assert.rejects(search({ ...input, location: { addressId: 'private' } }), { code: 'work_address_required' })
+  assert.equal((await database.ref(PROFESSIONAL_SEARCH_INDEX_ROOT).get()).exists(), false)
+
   const documents = await readSearchIndexBackfill({ database, now: NOW })
   assert.equal(documents.length, 86)
   const initial = await publishInitialSearchIndex({ store, documents, now: NOW })
@@ -90,7 +115,7 @@ try {
   assert.equal((await handlers.searchProfileWritten(event(profilePath))).changed, true)
   assert.equal((await search({ query: 'Oficina Técnica' })).results[0]?.uid, BEST_UID)
 
-  console.log('PASS Emulator: backfill de 86 perfis, ranking, privacidade, atualização de base, concorrência, remoção e retomada após pausa.')
+  console.log('PASS Emulator: busca de transição com índice vazio, backfill de 86 perfis, ranking, privacidade, concorrência e retomada.')
 } finally {
   await deleteApp(app)
   await environment.cleanup()
