@@ -8,6 +8,8 @@ import { FavoriteProfileButton } from '@/components/AccountScreens'
 import ProfessionalReputationSummary from './ProfessionalReputationSummary'
 import ModalAgenda from './ModalAgenda'
 import usePublicProfessionalServices from '@/hooks/usePublicProfessionalServices'
+import { describeProfessionalHours, SERVICE_MODES, workServiceModes } from '@/lib/professionalAvailability'
+import { useProfessionalAvailability } from '@/lib/useProfessionalAvailability'
 
 function pickText(...values) {
   return values.map((v) => String(v || '').trim()).find(Boolean) || ''
@@ -173,8 +175,10 @@ function RatingStars({ nota }) {
   )
 }
 
-function ServiceOfferCard({ item, user, dados, onPedirServico, abrirAgenda }) {
+function ServiceOfferCard({ item, user, dados, onPedirServico, abrirAgenda, area }) {
   const foto = item.fotoURL || item.fotos?.[0] || ''
+  const modes = workServiceModes(area, item)
+  const unavailable = Boolean(area) && modes.length === 0
 
   return (
     <article className="overflow-hidden rounded-[18px] border border-slate-100 bg-white p-2.5 shadow-[0_10px_28px_rgba(15,23,42,0.07)]">
@@ -194,7 +198,8 @@ function ServiceOfferCard({ item, user, dados, onPedirServico, abrirAgenda }) {
           <div className="mt-2 flex flex-wrap gap-1.5">
             {item.valor ? <span className="rounded-full bg-[#ffd91a] px-2 py-1 text-[10px] font-black text-blue-950">{item.valor}</span> : null}
             {item.categoria ? <span className="rounded-full border border-blue-100 bg-blue-50 px-2 py-1 text-[10px] font-black text-blue-700">{item.categoria}</span> : null}
-            {item.atendeDomicilio ? <span className="rounded-full border border-emerald-100 bg-emerald-50 px-2 py-1 text-[10px] font-black text-emerald-700">Domicílio</span> : null}
+            {(area ? modes.map((mode) => SERVICE_MODES[mode]) : item.atendeDomicilio ? ['Domicílio'] : []).map((label) =>
+              <span key={label} className="rounded-full border border-emerald-100 bg-emerald-50 px-2 py-1 text-[10px] font-black text-emerald-700">{label}</span>)}
           </div>
         </div>
       </div>
@@ -203,7 +208,8 @@ function ServiceOfferCard({ item, user, dados, onPedirServico, abrirAgenda }) {
         <button
           type="button"
           onClick={() => onPedirServico?.(user, item)}
-          className="h-9 rounded-[13px] bg-blue-700 px-3 text-xs font-black text-white shadow-[0_10px_24px_rgba(37,99,235,0.18)] transition active:scale-[0.98]"
+          disabled={unavailable}
+          className="h-9 rounded-[13px] bg-blue-700 px-3 text-xs font-black text-white shadow-[0_10px_24px_rgba(37,99,235,0.18)] transition active:scale-[0.98] disabled:opacity-50"
         >
           Chamar
         </button>
@@ -220,13 +226,14 @@ function ServiceOfferCard({ item, user, dados, onPedirServico, abrirAgenda }) {
           <button
             type="button"
             onClick={() => abrirAgenda(item)}
-            disabled={!dados.agendaAberta}
+            disabled={!dados.agendaAberta || unavailable}
             className="h-9 rounded-[13px] border border-slate-200 bg-white px-3 text-xs font-black text-slate-700 disabled:opacity-50"
           >
             Agenda
           </button>
         )}
       </div>
+      {unavailable ? <p className="mt-2 text-xs text-slate-600">Sem modalidade disponível para este serviço.</p> : null}
     </article>
   )
 }
@@ -235,6 +242,8 @@ export default function PerfilPublico({ user, viewerUser, onClose, onPedirServic
   const [openAgenda, setOpenAgenda] = useState(false)
   const [agendaService, setAgendaService] = useState(null)
   const targetUid = user?.uid || user?.id || user?.profissionalId || ''
+  const policies = useProfessionalAvailability(viewerUser?.uid, targetUid ? [targetUid] : [])
+  const availability = policies.data[targetUid] || user?.workAvailability
   const publicPortfolio = usePublicProfessionalServices({
     user: viewerUser,
     targetUid,
@@ -346,6 +355,7 @@ export default function PerfilPublico({ user, viewerUser, onClose, onPedirServic
           categoria: categoriaNome,
           tempoMedio: pickText(item?.tempoMedio, item?.tempo, item?.duration),
           regiao: pickText(item?.regiao, item?.regiaoAtendimento, item?.region, cidade),
+          sourceSchemaVersion: Number(item?.sourceSchemaVersion || item?.schemaVersion || schemaVersion || 1),
           atendeDomicilio: item?.atendeDomicilio ?? item?.domicilio ?? true,
           urgente: item?.urgente ?? item?.urgent ?? false,
           ativo: item?.ativo ?? item?.active ?? true,
@@ -473,7 +483,7 @@ export default function PerfilPublico({ user, viewerUser, onClose, onPedirServic
 
   const statusLabel = dados.emServico
     ? `Em serviço ${dados.ocupadoAte ? `até ${formatOcupadoAte(dados.ocupadoAte)}` : ''}`.trim()
-    : 'Disponível agora'
+    : describeProfessionalHours(availability) || 'Consulte a disponibilidade'
   const tituloAtuacao = dados.isCorre && !dados.isProfissional ? dados.correTitulo : dados.profTitulo
   const tipoLabel = dados.isCorre && dados.isProfissional ? 'Corre rápido / Profissional' : dados.isCorre ? 'Corre rápido' : 'Profissional'
   const sobre = dados.bio || `${dados.nome} atende como ${tituloAtuacao || tipoLabel}. Combine detalhes, horário e valor pelo Corre Aqui.`
@@ -558,6 +568,9 @@ export default function PerfilPublico({ user, viewerUser, onClose, onPedirServic
             <InfoRow icon="📍" label="Região" value={dados.cidade} tone="blue" />
             <InfoRow icon={dados.emServico ? '⚡' : '✓'} label="Status" value={statusLabel} tone={dados.emServico ? 'amber' : 'emerald'} />
             <InfoRow icon="📅" label="Agenda" value={dados.agendaAberta ? 'Aberta para pedidos' : 'Fechada no momento'} tone="slate" />
+            {availability?.area ? <InfoRow icon="📍" label="Modalidades" value={availability.area.modes.map((mode) => SERVICE_MODES[mode]).join(' · ')} tone="blue" /> : null}
+            {availability?.area?.radiusKm > 0 ? <InfoRow icon="📍" label="Área para visitas" value={'Até ' + availability.area.radiusKm + ' km de ' + availability.area.regionLabel} tone="blue" /> : null}
+            {availability?.area?.radiusKm === 0 ? <InfoRow icon="📍" label="Área para visitas" value="Sem limite de distância" tone="blue" /> : null}
             <InfoRow icon="🛡" label="Perfil" value={dados.perfilVerificado ? 'Verificado' : 'Em validação'} tone="blue" />
           </div>
 
@@ -633,6 +646,7 @@ export default function PerfilPublico({ user, viewerUser, onClose, onPedirServic
                   user={user}
                   dados={dados}
                   onPedirServico={onPedirServico}
+                  area={availability?.area}
                   abrirAgenda={abrirAgenda}
                 />
               ))

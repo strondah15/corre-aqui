@@ -8,6 +8,7 @@ import { ListPanelSkeleton } from '@/components/LoadingSkeletons'
 import { attendancePricePresentation } from '@/lib/attendancePricing'
 import { attendanceEarning } from '@/lib/attendanceEarnings'
 import { formatServicePriceCents } from '@/lib/servicePricing'
+import { SERVICE_MODES, validWorkTimeZone, workLocalDateTime } from '@/lib/professionalAvailability'
 
 function getMs(value) {
   if (!value) return 0
@@ -21,6 +22,7 @@ function getMs(value) {
 }
 
 function getAgendaMs(item) {
+  if (Number.isSafeInteger(item?.workTerms?.startAt) && item.workTerms.startAt > 0) return item.workTerms.startAt
   if (item?.data) return getMs(`${item.data}T${item.hora || '00:00'}`)
   return getMs(item?.criadoEm || item?.createdAt || item?.atualizadoEm)
 }
@@ -40,10 +42,12 @@ function formatHora(item) {
 function formatDataCurta(item) {
   const ms = getAgendaMs(item)
   if (!ms) return 'Data a combinar'
-  return new Date(ms).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })
+  const timeZone = item?.workTerms?.timeZone
+  return new Date(ms).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', ...(validWorkTimeZone(timeZone) ? { timeZone } : {}) })
 }
 
 function formatEndereco(item) {
+  if (Object.hasOwn(SERVICE_MODES, item?.workTerms?.mode || '')) return SERVICE_MODES[item.workTerms.mode]
   return (
     item?.endereco ||
     item?.local?.endereco ||
@@ -597,10 +601,13 @@ export default function AgendaProfissional({
   }, [agendamentos, hiddenPrivateRequestIds, privateRequests, uid])
 
   const resumo = useMemo(() => {
-    const hoje = dateKey(Date.now())
+    const now = Date.now()
+    const hoje = dateKey(now)
     const pendentes = agendaItems.filter((item) => String(item.status || 'pendente').toLowerCase() === 'pendente')
     const confirmados = agendaItems.filter((item) => statusAgendados.has(String(item.status || '').toLowerCase()))
-    const hojeLista = agendaItems.filter((item) => dateKey(getAgendaMs(item)) === hoje)
+    const hojeLista = agendaItems.filter((item) => validWorkTimeZone(item.workTerms?.timeZone) && item.data
+      ? workLocalDateTime(now, item.workTerms.timeZone).date === item.data
+      : dateKey(getAgendaMs(item)) === hoje)
     const historico = agendaItems.filter((item) => statusHistorico.has(String(item.status || '').toLowerCase()))
     const valorPrevisto = agendaItems.reduce((acc, item) => {
       if (item.profissionalId !== uid) return acc

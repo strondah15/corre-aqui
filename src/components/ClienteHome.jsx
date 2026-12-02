@@ -933,6 +933,7 @@ const ProviderMiniCard = memo(function ProviderMiniCard({ item, modo, onAbrirPer
 })
 
 export default function ClienteHome({
+  currentUid,
   meuNome = 'Anônimo',
   onCriarPedido,
   onIrAoVivo,
@@ -1460,6 +1461,7 @@ export default function ClienteHome({
             <ListPanelSkeleton label="Carregando profissionais" rows={4} showHeader={false} />
           ) : (
             <ListaProfissionais
+              viewerUid={currentUid}
               mode={modo}
               onModeChange={setModo}
               categoriaId={catId}
@@ -1616,6 +1618,7 @@ export default function ClienteHome({
 
         <div className="p-0 bg-transparent">
           <ListaProfissionais
+            viewerUid={currentUid}
             mode={modo}
             categoriaId={catId}
             search={busca}

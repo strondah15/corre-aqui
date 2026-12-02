@@ -7,6 +7,7 @@ import { acceptsImmediateWork, allowsAccountNotifications, readAccountPrivacy, r
 import { createPushDeviceApiClient } from '@/lib/pushDeviceApiClient'
 import { useNotificationFeed } from './NotificationFeedProvider'
 import { AccountIcon, AccountRow, AccountSwitch } from './AccountNavigation'
+import WorkAvailabilitySettings from './WorkAvailabilitySettings'
 
 const devicesApi = createPushDeviceApiClient({ getCurrentUser: () => auth.currentUser })
 const options = [
@@ -113,7 +114,7 @@ function RegisteredDevices({ uid, push }) {
   </>
 }
 
-export default function AccountSettings({ uid, account, hasWorkProfile, agendaOpen, region, push, onOpenDados, onOpenArea, onLogout, onDeleteAccount }) {
+export default function AccountSettings({ uid, account, hasWorkProfile, agendaOpen, region, city, push, onOpenDados, onOpenArea, onLogout, onDeleteAccount }) {
   const [open, setOpen] = useState('availability')
   const [pending, setPending] = useState('')
   const [notice, setNotice] = useState(null)
@@ -153,7 +154,8 @@ export default function AccountSettings({ uid, account, hasWorkProfile, agendaOp
         <PreferenceRow icon="bolt" title="Disponível para novos serviços" checked={receivingWork} {...setting('acceptNewServices')}
           description={receivingWork ? 'Você pode aceitar Corres e receber solicitações imediatas.' : 'Novos atendimentos imediatos pausados. A agenda e os atendimentos em andamento continuam.'} />
         {hasWorkProfile ? <PreferenceRow icon="calendar" title="Receber pedidos de agendamento" description="Controle somente as novas solicitações de horário." checked={agendaOpen} {...setting('agendaAberta')} /> : null}
-        <AccountRow icon="pin" title="Área de atendimento" description={region || 'Defina a região exibida no perfil profissional.'} onClick={onOpenArea} />
+        {hasWorkProfile ? <WorkAvailabilitySettings {...{ uid, city, region, onOpenArea }} disabled={!account} />
+          : <AccountRow icon="pin" title="Região de atendimento" description="Complete o perfil profissional para definir horários e raio." onClick={onOpenArea} />}
       </div>
     </SettingsSection>
 

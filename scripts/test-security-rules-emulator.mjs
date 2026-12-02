@@ -41,6 +41,9 @@ import {
 } from '../src/lib/pushDeviceRegistryServer.js'
 import { acceptsImmediateWork, buildAccountPreferenceUpdates } from '../src/lib/accountPreferences.js'
 import { accountReviewHistory, acknowledgeSupportRequest, createSupportRequest, listSupportRequests } from '../src/lib/accountSupportServer.js'
+import { readProfessionalWorkPreferences, updateProfessionalWorkPreferences, validateNewProfessionalWorkRequest } from '../src/lib/professionalAvailabilityServer.js'
+import { WORK_DAYS } from '../src/lib/professionalAvailability.js'
+import { municipalServiceRegion } from '../src/lib/municipalServiceRegions.js'
 import { changeAttendanceNegotiation } from '../src/lib/attendanceNegotiationServer.js'
 import { attendanceEarning } from '../src/lib/attendanceEarnings.js'
 import { storeAttendanceProposalNotification } from '../src/lib/attendanceProposalNotifications.js'
@@ -1523,7 +1526,63 @@ try {
   assert.equal((await adminDatabase.ref(`${devicesPath}/legacy`).get()).val().enabled, false)
   assert.equal((await adminDatabase.ref(`${devicesPath}/legacy`).get()).val().token, token)
 
-  console.log('Firebase Emulator: pedidos, chat, Portfólio, negociação, preferências, suporte privado, avaliações e revogação de push verificados')
+  const workPreferencesPath = 'professionalWorkPreferences/' + profileOwner
+  const workSchedule = {
+    mode: 'weekly', timeZone: 'America/Manaus', days: Object.fromEntries(WORK_DAYS.map(([day]) => [
+      day, day === 'tue' ? { mode: 'hours', start: '09:00', end: '12:00' } : { mode: 'closed' },
+    ])),
+  }
+  const workArea = { modes: ['client_address', 'remote'], municipalityId: '3303500', radiusKm: 10 }
+  const availableRequest = { data: '2026-12-01', hora: '10:00', duracao: '1h' }
+  const saveWork = (section, value, expectedRevision) => updateProfessionalWorkPreferences({
+    database: adminDatabase, uid: profileOwner, input: { section, value, expectedRevision },
+  })
+  const resultsSameRevision = await Promise.allSettled([saveWork('schedule', workSchedule, 0), saveWork('area', workArea, 0)])
+  assert.equal(resultsSameRevision.filter(({ status }) => status === 'fulfilled').length, 1)
+  assert.equal(resultsSameRevision.find(({ status }) => status === 'rejected').reason.code, 'work_preferences_conflict')
+  const [firstWrite] = resultsSameRevision
+  await (firstWrite.status === 'fulfilled' ? saveWork('area', workArea, 1) : saveWork('schedule', workSchedule, 1))
+  assert.deepEqual((await readProfessionalWorkPreferences(adminDatabase, profileOwner)).schedule, workSchedule)
+  assert.deepEqual((await readProfessionalWorkPreferences(adminDatabase, profileOwner)).area, workArea)
+  await assertFails(get(ref(profileOwnerDb, workPreferencesPath)))
+  await assertFails(get(ref(outsiderDb, workPreferencesPath)))
+  await assertFails(set(ref(profileOwnerDb, workPreferencesPath), { revision: 9, area: workArea }))
+  await assertFails(set(ref(outsiderDb, workPreferencesPath), { revision: 9, schedule: workSchedule }))
+  await assertFails(get(ref(anonymousDb, workPreferencesPath)))
+
+  const place = municipalServiceRegion('3303500').center
+  await adminDatabase.ref().update({
+    ['enderecos/' + CLIENT + '/near']: place,
+    ['enderecos/' + CLIENT + '/far']: { lat: -23.55, lng: -46.6 },
+    ['enderecos/' + OUTSIDER + '/hidden-address']: place,
+  })
+  const evaluate = (overrides) => validateNewProfessionalWorkRequest({
+    database: adminDatabase, clientUid: CLIENT, providerUid: profileOwner,
+    profile: publicAccount, type: 'agendamento', mode: 'client_address', serviceLocation: { addressId: 'near' },
+    service: { sourceSchemaVersion: 2, atendeDomicilio: true }, appointment: availableRequest,
+    now: Date.parse('2026-12-01T10:00:00Z'), ...overrides,
+  })
+  const confirmedWorkTerms = await evaluate()
+  assert.equal(confirmedWorkTerms.startAt, Date.parse('2026-12-01T14:00:00Z'))
+  assert.equal(confirmedWorkTerms.mode, 'client_address')
+  assert.equal(confirmedWorkTerms.timeZone, 'America/Manaus')
+  assert.ok(!confirmedWorkTerms.serviceLocation)
+  await assert.rejects(evaluate({ serviceLocation: { addressId: 'far' } }), { code: 'work_address_outside_radius' })
+  await assert.rejects(evaluate({ serviceLocation: { addressId: 'hidden-address' } }), { code: 'work_address_required' })
+  await assert.rejects(evaluate({ service: { sourceSchemaVersion: 2, atendeDomicilio: false } }), { code: 'work_mode_unavailable' })
+  const confirmed = {
+    id: 'settings-confirmed-appointment', tipo: 'agendamento', status: 'agendado', privado: true, publico: false,
+    clienteId: CLIENT, profissionalId: profileOwner, ...availableRequest, workTerms: confirmedWorkTerms,
+  }
+  const confirmedPath = 'privateRequests/' + confirmed.id
+  await adminDatabase.ref(confirmedPath).set(confirmed)
+  await saveWork('area', { modes: ['remote'] }, 2)
+  await assert.rejects(evaluate(), { code: 'work_mode_unavailable' })
+  assert.deepEqual((await assertSucceeds(get(ref(clientDb, confirmedPath)))).val(), confirmed)
+  await assertFails(set(ref(clientDb, confirmedPath + '/workTerms/mode'), 'remote'))
+  await assertFails(get(ref(outsiderDb, confirmedPath)))
+
+  console.log('Firebase Emulator: pedidos, chat, Portfólio, negociação, preferências, suporte, push, concorrência da agenda e privacidade do raio verificados')
 } finally {
   await deleteAdminApp(adminApp)
   await testEnv.cleanup()

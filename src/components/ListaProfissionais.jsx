@@ -8,6 +8,8 @@ import { CATEGORIES, categoryMatches, getCategoryById } from '@/constants/catego
 import { getProfessionDisplayName, getProfessionSearchText, normalizeProfessionSearchText } from '@/constants/professions'
 import { canAppearInPublicDirectory } from '@/lib/publicWorkProfile'
 import { buildProfessionalReputation } from '@/lib/professionalReputation'
+import { clientAddressCoverage, describeProfessionalHours, serviceCoordinates } from '@/lib/professionalAvailability'
+import { useProfessionalAvailability } from '@/lib/useProfessionalAvailability'
 
 
 const safeStr = (v) => String(v || '').trim()
@@ -153,6 +155,11 @@ function DirectoryRow({ item, mode, onAbrir }) {
   const isOnline = item?.online === true
   const completedServices = buildProfessionalReputation(item).completedServices
   const servicesLabel = `${completedServices.toLocaleString('pt-BR')} serviço${completedServices === 1 ? '' : 's'}`
+  const availability = item.workAvailability
+  const hours = describeProfessionalHours(availability)
+  const coverage = item.workCoverage === 'inside' ? 'Na sua área para visitas'
+    : item.workCoverage === 'outside' ? 'Fora da sua área para visitas'
+      : availability?.area?.radiusKm > 0 ? 'Visitas até ' + availability.area.radiusKm + ' km' : ''
 
   return (
     <li className="relative after:pointer-events-none after:absolute after:right-0 after:bottom-0 after:left-16 after:h-px after:bg-slate-200 last:after:hidden min-[480px]:after:left-20">
@@ -186,6 +193,9 @@ function DirectoryRow({ item, mode, onAbrir }) {
             </svg>
             <span className="truncate" title={cidade}>{cidade}</span>
           </span>
+          {coverage || hours ? <span className="mt-1 block text-xs leading-tight text-slate-600">
+            {[coverage, hours].filter(Boolean).join(' · ')}
+          </span> : null}
         </span>
         <DirectoryChevron />
       </button>
@@ -368,6 +378,7 @@ export default function ListaProfissionais({
   onModeChange,
   showHeader = true,
   compact = false,
+  viewerUid,
 }) {
   const hasExternalItems = Array.isArray(itemsSource)
   const [items, setItems] = useState(() => (profissionaisCacheReady ? profissionaisCache : []))
@@ -376,6 +387,7 @@ export default function ListaProfissionais({
   const [categoriaLocal, setCategoriaLocal] = useState(categoriaId || '')
   const [visibleLimit, setVisibleLimit] = useState(DIRECTORY_PAGE_SIZE)
   const [directoryOpen, setDirectoryOpen] = useState(false)
+  const [locationCheck, setLocationCheck] = useState(null)
   const dialogRef = useRef(null)
   const dialogId = useId()
   const sourceItems = useMemo(
@@ -491,6 +503,29 @@ export default function ListaProfissionais({
       })
   }, [sourceItems, mode, categoriaLocal, buscaLocal])
 
+  const visibleProviders = compact ? filtrados.slice(0, directoryOpen ? visibleLimit : DIRECTORY_PREVIEW_SIZE) : []
+  const workAvailability = useProfessionalAvailability(viewerUid, visibleProviders.map((item) => item.uid))
+  const location = locationCheck?.uid === viewerUid ? locationCheck : null
+  const directoryItems = visibleProviders.map((item) => {
+    const availability = workAvailability.data[item.uid]
+    const workCoverage = location?.point ? clientAddressCoverage(availability?.area, location.point) : 'unknown'
+    return { ...item, workAvailability: availability, workCoverage }
+  })
+  if (location?.point) {
+    const rank = { inside: 0, legacy: 1, unknown: 1, unavailable: 1, outside: 2 }
+    directoryItems.sort((a, b) => rank[a.workCoverage] - rank[b.workCoverage])
+  }
+
+  function checkLocation() {
+    if (!viewerUid) return
+    if (!navigator.geolocation) { setLocationCheck({ uid: viewerUid, error: true }); return }
+    setLocationCheck({ uid: viewerUid, loading: true })
+    navigator.geolocation.getCurrentPosition(({ coords }) => {
+      const point = serviceCoordinates({ lat: coords.latitude, lng: coords.longitude })
+      setLocationCheck({ uid: viewerUid, point, error: !point })
+    }, () => setLocationCheck({ uid: viewerUid, error: true }), { timeout: 8_000, maximumAge: 30_000 })
+  }
+
   const openWhatsapp = useCallback((u) => {
     const w = String(u?.profWhats || '').replace(/[^\d]/g, '')
     if (!w) return
@@ -501,7 +536,7 @@ export default function ListaProfissionais({
   if (compact) {
     return (
       <div>
-        <DirectoryRows items={filtrados.slice(0, DIRECTORY_PREVIEW_SIZE)} mode={mode} onAbrir={onAbrirPerfil} />
+        <DirectoryRows items={directoryItems.slice(0, DIRECTORY_PREVIEW_SIZE)} mode={mode} onAbrir={onAbrirPerfil} />
         <div className="border-t border-slate-200">
           <button
             type="button"
@@ -543,8 +578,16 @@ export default function ListaProfissionais({
           </div>
           {directoryOpen ? (
             <div className="px-4 pb-3 sm:px-5">
+              {viewerUid ? <div className="border-b border-slate-100 py-1">
+                {location?.point ? <p className="flex flex-wrap items-center justify-between gap-x-2 text-xs font-semibold text-slate-600">
+                  Visitas na sua região aparecem primeiro.
+                  <button type="button" className="min-h-11 text-blue-800" onClick={() => setLocationCheck(null)}>Limpar localização</button>
+                </p> : <button type="button" onClick={checkLocation} disabled={location?.loading}
+                  className="min-h-11 text-sm font-bold text-blue-800 disabled:opacity-50">{location?.loading ? 'Consultando localização…' : 'Ver quem atende na minha região'}</button>}
+                {location?.error ? <p role="alert" className="pb-2 text-xs text-rose-800">A localização não pôde ser consultada. Você ainda pode conferir a área no perfil.</p> : null}
+              </div> : null}
               <DirectoryRows
-                items={filtrados.slice(0, visibleLimit)}
+                items={directoryItems}
                 mode={mode}
                 onAbrir={(item) => {
                   dialogRef.current?.close()

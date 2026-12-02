@@ -7,6 +7,8 @@ import {
 } from '@/lib/commercialServer'
 import { ensureClientDirectRequestAccess } from '@/lib/subscriptionServer'
 import { NEGOTIATION_VERSION } from '@/lib/attendancePricing'
+import { WorkAvailabilityError } from '@/lib/professionalAvailability'
+import { validateNewProfessionalWorkRequest } from '@/lib/professionalAvailabilityServer'
 import {
   buildProfessionalServiceContractSnapshot,
   resolveAuthoritativeProfessionalService,
@@ -63,6 +65,7 @@ function requestSummary(record) {
     data: record.data || '',
     hora: record.hora || '',
     duracao: record.duracao || '',
+    workTerms: record.workTerms,
     criadoEm: record.criadoEm,
     atualizadoEm: record.atualizadoEm,
     actionScreen: record.tipo === 'agendamento' ? 'agenda' : 'privateRequestDetails',
@@ -109,9 +112,6 @@ export async function POST(request) {
     if (!profile || typeof profile !== 'object') {
       return NextResponse.json({ ok: false, error: 'professional_profile_not_found' }, { status: 404, headers })
     }
-    if (tipo === 'agendamento' && profile?.agendaAberta === false) {
-      return NextResponse.json({ ok: false, error: 'professional_agenda_closed' }, { status: 409, headers })
-    }
     if (immediateAvailability?.val() === false) {
       return NextResponse.json({ ok: false, error: 'professional_work_paused' }, { status: 409, headers })
     }
@@ -135,6 +135,17 @@ export async function POST(request) {
       capturedAt: now,
     })
     const schedule = body?.agendamento && typeof body.agendamento === 'object' ? body.agendamento : {}
+    const workTerms = await validateNewProfessionalWorkRequest({
+      database,
+      clientUid: uid,
+      profile,
+      providerUid: profissionalId,
+      type: tipo,
+      service,
+      mode: body?.serviceMode,
+      serviceLocation: body?.serviceLocation,
+      appointment: schedule,
+    })
     const requestId = database.ref('privateRequests').push().key
     if (!validId(requestId)) throw Object.assign(new Error('private_request_id_failed'), { status: 500 })
 
@@ -160,6 +171,7 @@ export async function POST(request) {
       data: limitedText(schedule?.data, 32),
       hora: limitedText(schedule?.hora, 32),
       duracao: limitedText(schedule?.duracao || service.tempoMedio, 80),
+      workTerms,
       criadoEm: now,
       criadoEmServer: now,
       atualizadoEm: now,
@@ -184,6 +196,9 @@ export async function POST(request) {
       },
     }, { headers })
   } catch (error) {
+    if (error instanceof WorkAvailabilityError) {
+      return NextResponse.json({ ok: false, error: error.code }, { status: error.status, headers })
+    }
     const response = commercialError(error)
     if (response) return response
     return NextResponse.json({

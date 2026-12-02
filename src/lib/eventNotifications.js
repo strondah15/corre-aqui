@@ -1,4 +1,5 @@
 import { createChatHref, normalizeChatOrigin } from './chatNavigation.js'
+import { validWorkTimeZone } from './professionalAvailability.js'
 
 export const EVENT_NOTIFICATION_TYPES = Object.freeze({
   AGENDAMENTO_SOLICITADO: 'AGENDAMENTO_SOLICITADO',
@@ -75,7 +76,7 @@ export function getEventSecondaryHref(notification = {}, { origin = 'cliente' } 
   return `/pedido/${id}?voltar=${normalizeChatOrigin(origin)}`
 }
 
-export function formatEventSchedule(data, hora) {
+export function formatEventSchedule(data, hora, timeZone) {
   const dateText = clean(data)
   const timeText = clean(hora)
   if (!dateText) return timeText ? `às ${timeText}` : ''
@@ -88,6 +89,9 @@ export function formatEventSchedule(data, hora) {
     day: '2-digit',
     month: 'long',
   })
-  return timeText ? `${formatted}, às ${timeText}` : formatted
+  const result = timeText ? `${formatted}, às ${timeText}` : formatted
+  if (!timeText || !validWorkTimeZone(timeZone)) return result
+  const zoneLabel = timeZone === 'America/Sao_Paulo' ? 'horário de Brasília' : 'fuso ' + timeZone
+  return result + ' (' + zoneLabel + ')'
 }
 

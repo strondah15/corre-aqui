@@ -37,7 +37,6 @@ import { createClaimUiCheck, removePublicRequestCard, replacePublicRequestCards 
 import { deletePublicRequest, synchronizePublicRequest } from '@/lib/pedidoProjectionClient'
 import { subscribeParticipantAgendamentos } from '@/lib/agendamentos'
 import {
-  createPrivateRequest,
   notifyPublicRequestAccepted,
   reconcilePrivateRequestInbox,
   resolveContractableService,
@@ -1333,6 +1332,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
   const [usuarioSelecionado, setUsuarioSelecionado] = useState(null)
   const [agendaClienteUser, setAgendaClienteUser] = useState(null)
   const [agendaClienteService, setAgendaClienteService] = useState(null)
+  const [agendaClienteType, setAgendaClienteType] = useState('agendamento')
   const [privateRequestsRaw, setPrivateRequests] = useState([])
   const { orders: pedidosParticipantes, requests: privateRequests } = useActiveAttendancePricing(
     meuId, pedidosParticipantesRaw, privateRequestsRaw,
@@ -3751,42 +3751,11 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
       return
     }
     if (!await confirmarAcessoContratacaoDireta()) return
-
-    try {
-      const request = await createPrivateRequest({
-        database,
-        cliente: {
-          uid: meuId,
-          nome: meuNome,
-          fotoURL,
-          avatarEmoji,
-        },
-        profissional: {
-          ...u,
-          uid: profissionalId,
-          id: profissionalId,
-        },
-        servico: contractableService,
-        tipo: 'pedido_direto',
-      })
-
-      setUsuarioSelecionado(null)
-      setClientePainelBaixo('meusPedidos')
-      showToast({
-        type: 'success',
-        title: 'Pedido enviado',
-        message: `${request.profissionalNome} recebeu sua solicitação.`,
-      })
-    } catch (error) {
-      if (error?.code === 'client_direct_subscription_required') return
-      console.error('[PRIVATE_REQUEST] erro ao criar pedido direto', error)
-      showToast({
-        type: 'error',
-        title: 'Não foi possível enviar',
-        message: error?.message || 'Tente novamente em alguns segundos.',
-      })
-    }
-  }, [avatarEmoji, confirmarAcessoContratacaoDireta, fotoURL, meuId, meuNome, showToast])
+    setUsuarioSelecionado(null)
+    setAgendaClienteType('pedido_direto')
+    setAgendaClienteUser(u)
+    setAgendaClienteService(contractableService)
+  }, [confirmarAcessoContratacaoDireta, meuId, showToast])
 
   const abrirAgendaCliente = useCallback(async (u, servico = null) => {
     const contractableService = resolveContractableService(u, servico)
@@ -3800,6 +3769,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     }
     if (!await confirmarAcessoContratacaoDireta()) return false
     setAgendaClienteService(contractableService)
+    setAgendaClienteType('agendamento')
     setAgendaClienteUser(u)
     return true
   }, [confirmarAcessoContratacaoDireta, showToast])
@@ -5605,9 +5575,15 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
       ) : null}
       {agendaClienteUser ? (
         <ModalAgenda
+          key={meuId}
           open
           profissional={agendaClienteUser}
           servico={agendaClienteService}
+          tipo={agendaClienteType}
+          onCreated={(request) => {
+            if (agendaClienteType === 'pedido_direto') setClientePainelBaixo('meusPedidos')
+            showToast({ type: 'success', title: 'Solicitação enviada', message: request.profissionalNome + ' recebeu sua solicitação.' })
+          }}
           onClose={() => {
             setAgendaClienteUser(null)
             setAgendaClienteService(null)

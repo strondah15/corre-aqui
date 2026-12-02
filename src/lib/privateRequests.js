@@ -8,6 +8,7 @@ import { createEventNotificationId, EVENT_NOTIFICATION_TYPES, formatEventSchedul
 import { registrarMensagemSistemaConfiavel } from './trustedSystemChat'
 import { announceSubscriptionRequired } from './subscriptionClient'
 import { PROFESSIONAL_SERVICE_LEGACY_DEFAULT_ID } from './professionalServiceModel'
+import { WORK_REQUEST_MESSAGES } from './professionalAvailability'
 
 const DEBUG_PRIVATE_REQUESTS = process.env.NODE_ENV !== 'production'
 const PRIVATE_REQUEST_USER_ERROR = 'Não foi possível enviar a solicitação. Tente novamente.'
@@ -24,9 +25,7 @@ function createAgendaInternalError(code, message) {
 
 function createPrivateRequestUserError(cause) {
   const code = cause?.code || 'agenda/create-failed'
-  const error = new Error(code === 'professional_work_paused'
-    ? 'Este profissional pausou os atendimentos imediatos. Confira a agenda para solicitar outro horário.'
-    : PRIVATE_REQUEST_USER_ERROR)
+  const error = new Error(Object.hasOwn(WORK_REQUEST_MESSAGES, code) ? WORK_REQUEST_MESSAGES[code] : PRIVATE_REQUEST_USER_ERROR)
   error.code = code
   return error
 }
@@ -348,6 +347,7 @@ function requestSummary(request) {
     data: request.data || '',
     hora: request.hora || '',
     duracao: request.duracao || '',
+    workTerms: request.workTerms,
     criadoEm: request.criadoEm,
     atualizadoEm: request.atualizadoEm,
     actionScreen: request.tipo === 'agendamento' ? 'agenda' : 'privateRequestDetails',
@@ -374,7 +374,7 @@ export async function reconcilePrivateRequestInbox({ database, uid, entries = []
         const primarySnapshot = await get(ref(database, primaryPath))
         if (primarySnapshot.exists()) {
           const record = primarySnapshot.val()
-          return { item: { ...item, ...record, id: requestId, privateRequestId: requestId }, valid: true, orphan: false, removed: false, requestId }
+          return { item: { ...item, ...record, workTerms: record?.workTerms, id: requestId, privateRequestId: requestId }, valid: true, orphan: false, removed: false, requestId }
         }
 
         const inboxPath = `privateRequestInbox/${currentUid}/${requestId}`
@@ -422,7 +422,7 @@ export async function reconcilePrivateRequestInbox({ database, uid, entries = []
           })
         }
         // A transient read failure must not hide a valid request from the agenda.
-        return { item, valid: true, orphan: false, removed: false, requestId }
+        return { item: { ...item, workTerms: undefined }, valid: true, orphan: false, removed: false, requestId }
       }
     }),
   )
@@ -441,6 +441,8 @@ export async function createPrivateRequest({
   servico = {},
   tipo = 'pedido_direto',
   agendamento = {},
+  serviceMode,
+  serviceLocation,
 }) {
   const clienteId = getUid(cliente)
   const profissionalId = getUid(profissional)
@@ -476,6 +478,8 @@ export async function createPrivateRequest({
       body: JSON.stringify({
         profissionalId,
         tipo,
+        serviceMode,
+        serviceLocation,
         servico: service,
         agendamento: {
           data: safeStr(agendamento.data),
@@ -529,7 +533,7 @@ export async function createPrivateRequest({
     toUid: profissionalId,
     state: 'pendente',
   })
-  const scheduleText = formatEventSchedule(request.data, request.hora)
+  const scheduleText = formatEventSchedule(request.data, request.hora, request.workTerms?.timeZone)
   try {
     requireAgendaSession(authUid)
     const notification = await createBilateralNotification(database, {
@@ -1002,10 +1006,10 @@ export async function respondPrivateRequest({ database, request = {}, profission
     }
   }
 
-  request = { ...request, ...storedRequest, id: requestId }
+  request = { ...request, ...storedRequest, workTerms: storedRequest.workTerms, id: requestId }
   const tipo = safeStr(request.tipo || 'pedido_direto')
   const isAgenda = tipo === 'agendamento'
-  const scheduleText = formatEventSchedule(request.data, request.hora)
+  const scheduleText = formatEventSchedule(request.data, request.hora, request.workTerms?.timeZone)
   const clienteId = safeStr(request.clienteId)
   const profissionalId = safeStr(request.profissionalId || getUid(profissional))
   if (!database || !requestId || !clienteId || !profissionalId) {

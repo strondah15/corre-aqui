@@ -1,4 +1,5 @@
 import { consumeFixedWindowLimit } from './serverRateLimit.js'
+import { formatEventSchedule } from './eventNotifications.js'
 
 const VALID_ID = /^[A-Za-z0-9_-]{1,128}$/
 
@@ -179,9 +180,10 @@ export function authorizeNotificationEvent({
   if (kind === 'privateRequest' && type === 'agendamento_solicitado') {
     if (clean(record.tipo, '', 40) !== 'agendamento' || status !== 'pendente'
       || !actorPairMatches(participants, actorUid, toUid, 'client')) return eventError()
+    const schedule = record.workTerms?.timeZone ? formatEventSchedule(record.data, record.hora, record.workTerms.timeZone) : ''
     return eventResult(type, {
       title: 'Nova solicitação de agendamento',
-      body: `${participants.clientName} quer agendar ${serviceTitle}.`,
+      body: `${participants.clientName} quer agendar ${serviceTitle}${schedule ? ` para ${schedule}` : ''}.`,
       priority: 'high',
       action: { label: 'Ver solicitação', screen: 'agenda' },
       actorName: participants.clientName,
@@ -223,10 +225,11 @@ export function authorizeNotificationEvent({
     if (clean(record.tipo, '', 40) !== 'agendamento'
       || !actorPairMatches(participants, actorUid, toUid, 'professional')
       || !privateResponseMatches(responseMarker, record, sourceId, expected)) return eventError()
+    const schedule = record.workTerms?.timeZone ? formatEventSchedule(record.data, record.hora, record.workTerms.timeZone) : ''
     return eventResult(type, {
       title: expected === 'agendado' ? 'Agendamento confirmado' : 'Atualização do agendamento',
       body: expected === 'agendado'
-        ? `Seu agendamento com ${participants.professionalName} foi confirmado.`
+        ? `Seu agendamento com ${participants.professionalName} foi confirmado${schedule ? ` para ${schedule}` : ''}.`
         : `${participants.professionalName} não poderá atender nesse horário.`,
       priority: 'high',
       action: expected === 'agendado'

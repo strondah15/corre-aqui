@@ -1,16 +1,13 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { resolveActiveConversationContext } from '../src/lib/conversationActivityServer.js'
+import * as policy from '../src/lib/notificationPolicy.js'
 
 async function importSource(path, transform = (source) => source) {
   const source = transform(await readFile(new URL(path, import.meta.url), 'utf8'))
   return import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
 }
 
-const policy = await importSource('../src/lib/notificationPolicy.js', (source) => source.replace(
-  /import \{ consumeFixedWindowLimit \} from '\.\/serverRateLimit\.js'\s*/,
-  'const consumeFixedWindowLimit = async () => ({ allowed: true, retryAfterMs: 0 });\n',
-))
 const rules = JSON.parse(await readFile(new URL('../database.rules.json', import.meta.url), 'utf8')).rules
 const { buildPushPayload } = await importSource('../src/lib/pushPayload.js')
 

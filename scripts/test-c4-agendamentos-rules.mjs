@@ -72,6 +72,7 @@ const correPanelSource = await readFile(new URL('../src/components/CorrePainelPa
 const conversationRouteSource = await readFile(new URL('../src/app/api/private-requests/conversation/route.js', import.meta.url), 'utf8')
 const responseRouteSource = await readFile(new URL('../src/app/api/private-requests/respond/route.js', import.meta.url), 'utf8')
 const createRouteSource = await readFile(new URL('../src/app/api/private-requests/create/route.js', import.meta.url), 'utf8')
+const workPolicySource = await readFile(new URL('../src/lib/professionalAvailabilityServer.js', import.meta.url), 'utf8')
 assert.match(privateRequestsSource, /await update\(ref\(database\), payload\)/, 'espelhos de agenda usam update multipath atomico')
 assert.match(privateRequestsSource, /fetch\('\/api\/private-requests\/create'/, 'criacao usa writer autoritativo autenticado')
 assert.doesNotMatch(privateRequestsSource, /update\(ref\(database, requestPath\), request\)/, 'cliente nao grava privateRequest diretamente')
@@ -80,7 +81,8 @@ assert.match(createRouteSource, /getAuthenticatedUid\(request\)/, 'writer de cri
 assert.match(createRouteSource, /claimedClientUid && claimedClientUid !== uid/, 'UID C nao cria em nome de A')
 assert.match(createRouteSource, /ensureClientDirectRequestAccess\(database, uid, now\)/, 'writer exige Plano Cliente ativo e valido')
 assert.match(createRouteSource, /publicProfiles\/\$\{profissionalId\}/, 'writer exige perfil profissional publico')
-assert.match(createRouteSource, /profile\?\.agendaAberta === false/, 'writer respeita agenda fechada')
+assert.match(createRouteSource, /await validateNewProfessionalWorkRequest\(/, 'writer consulta as regras vigentes do atendimento')
+assert.match(workPolicySource, /type === 'agendamento' && !policy\.agendaOpen/, 'writer respeita agenda fechada')
 assert.match(createRouteSource, /database\.ref\(\)\.update\(\{[\s\S]*privateRequests\/\$\{requestId\}[\s\S]*privateRequestInbox\/\$\{uid\}[\s\S]*privateRequestInbox\/\$\{profissionalId\}/, 'principal e indices A/B nascem no mesmo update Admin atomico')
 assert.match(createRouteSource, /status: 402/, 'falta de assinatura retorna erro comercial sem criar dados')
 assert.ok(

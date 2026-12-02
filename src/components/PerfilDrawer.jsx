@@ -1099,7 +1099,11 @@ function AccountDrawer({ open, onClose, uid, initialTab = "config", initialProfS
   };
   const updateAddressDraft = (field, value) => {
     setAddressAviso("");
-    setAddressDraft((prev) => ({ ...prev, [field]: value }));
+    setAddressDraft((prev) => ({
+      ...prev,
+      [field]: value,
+      ...(["cep", "rua", "numero", "bairro", "cidade"].includes(field) && prev[field] !== value ? { lat: null, lng: null } : {}),
+    }));
   };
 
   const usarLocalizacaoAtual = () => {
@@ -1117,7 +1121,6 @@ function AccountDrawer({ open, onClose, uid, initialTab = "config", initialProfS
           ...prev,
           lat,
           lng,
-          referencia: prev.referencia || `Localizacao atual: ${lat.toFixed(5)}, ${lng.toFixed(5)}`,
         }));
         setAddressAviso("Localizacao adicionada ao endereco.");
       },
@@ -1170,8 +1173,8 @@ function AccountDrawer({ open, onClose, uid, initialTab = "config", initialProfS
       bairro,
       cidade,
       referencia: String(addressDraft.referencia || "").trim(),
-      lat: Number.isFinite(Number(addressDraft.lat)) ? Number(addressDraft.lat) : null,
-      lng: Number.isFinite(Number(addressDraft.lng)) ? Number(addressDraft.lng) : null,
+      lat: Number.isFinite(addressDraft.lat) ? addressDraft.lat : null,
+      lng: Number.isFinite(addressDraft.lng) ? addressDraft.lng : null,
       criadoEm: antigo.criadoEm || Date.now(),
       updatedAt: Date.now(),
       atualizadoEm: serverTimestamp(),
@@ -1224,6 +1227,7 @@ function AccountDrawer({ open, onClose, uid, initialTab = "config", initialProfS
             <AccountSettings uid={uid} account={account} hasWorkProfile={Boolean(publicWorkProfile.value)}
               agendaOpen={(publicWorkProfile.value?.agendaAberta ?? account?.settings?.work?.agendaOpen) !== false}
               region={profile.isProfissional ? profile.profRegiao : profile.correRegiao}
+              city={publicWorkProfile.value?.cidade || profile.cidade}
               push={{ active: pushAtivo, canUse: pushCanUse, permission: pushPermission, notice: pushAviso, saving: pushSalvando, testing: pushTestando,
                 deviceId: pushInfo.deviceId || "", v2: pushInfo.notificationsV2Enabled, test: testarPush, toggle: (enabled) => enabled ? ativarPush() : desativarPush() }}
               onOpenDados={() => openFromSettings("dados")} onOpenArea={() => {

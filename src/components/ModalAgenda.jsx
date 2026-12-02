@@ -1,435 +1,177 @@
 'use client'
 
-import { useRef, useState } from 'react'
-import { motion } from 'framer-motion'
-import { database } from '@/lib/firebase'
-import { auth } from '@/lib/firebase'
+import { useEffect, useRef, useState } from 'react'
+import { auth, database } from '@/lib/firebase'
 import { createPrivateRequest, resolveContractableService } from '@/lib/privateRequests'
+import {
+  canStartWorkNow, clientAddressCoverage, DEFAULT_WORK_TIME_ZONE, describeProfessionalHours, nextWorkWindow,
+  SERVICE_MODES, validateWorkAppointment, workLocalDateTime, workServiceModes, WORK_REQUEST_MESSAGES,
+} from '@/lib/professionalAvailability'
+import { useProfessionalAvailability } from '@/lib/useProfessionalAvailability'
+import { AccountIcon } from './AccountNavigation'
+import ServiceLocationPicker from './ServiceLocationPicker'
 
-function tomorrow() {
-  const d = new Date()
-  d.setDate(d.getDate() + 1)
-  return d.toISOString().slice(0, 10)
+const field = 'mt-1 min-h-11 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 text-base text-slate-950 focus:border-blue-700 focus:outline-blue-700'
+const durations = [['30min', '30 minutos'], ['1h', '1 hora'], ['2h', '2 horas'], ['4h', '4 horas'], ['1 dia', '1 dia']]
+
+function initialSlot(schedule, now) {
+  const timeZone = schedule?.timeZone || DEFAULT_WORK_TIME_ZONE
+  const cursor = Math.ceil((now + 60_000) / 900_000) * 900_000
+  let next = nextWorkWindow(schedule, cursor)
+  if (next && next.closes - Math.max(next.opens, cursor) < 3_600_000) next = nextWorkWindow(schedule, next.closes)
+  if (next) {
+    const { date, time } = workLocalDateTime(Math.max(next.opens, cursor), timeZone)
+    return { date, time }
+  }
+  return { date: workLocalDateTime(now + 86_400_000, timeZone).date, time: '09:00' }
 }
 
-function safeStr(value) {
-  return String(value || '').trim()
-}
-
-function safeUrl(value) {
-  const url = safeStr(value)
-  if (!url) return ''
-  if (/^(https?:\/\/|data:image\/|blob:)/i.test(url)) return url
-  return ''
-}
-
-function pickText(...values) {
-  return values.map((value) => safeStr(value)).find(Boolean) || ''
-}
-
-function getAvatarUrl(profissional = {}) {
-  return safeUrl(
-    profissional.fotoURL ||
-      profissional.avatarUrl ||
-      profissional.avatarURL ||
-      profissional.photoURL ||
-      profissional.imageUrl ||
-      profissional.profile?.fotoURL ||
-      profissional.profile?.avatarUrl ||
-      profissional.profile?.avatarURL ||
-      profissional.profile?.photoURL ||
-      profissional.profile?.imageUrl ||
-      profissional.profissional?.fotoURL ||
-      profissional.profissional?.photoURL ||
-      ''
-  )
-}
-
-function getInitials(nome) {
-  const parts = safeStr(nome).split(/\s+/).filter(Boolean)
-  const initials = parts.slice(0, 2).map((part) => part[0]).join('')
-  return initials.toUpperCase() || 'CA'
-}
-
-function formatDateLabel(value) {
-  const date = new Date(`${value}T12:00:00`)
-  if (Number.isNaN(date.getTime())) return 'Escolher data'
-
-  const weekdays = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado']
-  const months = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez']
-  const day = String(date.getDate()).padStart(2, '0')
-
-  return `${weekdays[date.getDay()]}, ${day} ${months[date.getMonth()]}`
-}
-
-function IconCalendar() {
-  return (
-    <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" aria-hidden="true">
-      <path d="M7 4v3M17 4v3M5 9h14M6 6h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" />
-    </svg>
-  )
-}
-
-function IconClock() {
-  return (
-    <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" aria-hidden="true">
-      <path d="M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" />
-    </svg>
-  )
-}
-
-function IconEdit() {
-  return (
-    <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" aria-hidden="true">
-      <path d="m15.5 5.5 3 3M5 19l3.2-.7L18.7 7.8a2.1 2.1 0 0 0-3-3L5.2 15.3 5 19Z" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" />
-    </svg>
-  )
-}
-
-function IconInfo() {
-  return (
-    <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" aria-hidden="true">
-      <path d="M12 8h.01M11 12h1v4h1M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" />
-    </svg>
-  )
-}
-
-const durationOptions = [
-  { value: '30min', label: '30 min' },
-  { value: '1h', label: '1 hora' },
-  { value: '2h', label: '2 horas' },
-  { value: '4h', label: '4 horas' },
-]
-
-const valueOptions = [
-  { value: 'R$ 50', label: 'R$ 50' },
-  { value: 'R$ 100', label: 'R$ 100' },
-  { value: 'R$ 150', label: 'R$ 150' },
-]
-
-export default function ModalAgenda({ open, onClose, profissional, servico = null }) {
-  const [data, setData] = useState(tomorrow())
-  const [hora, setHora] = useState('09:00')
-  const [duracao, setDuracao] = useState('1h')
-  const [descricao, setDescricao] = useState('')
-  const [valor, setValor] = useState('')
-  const [salvando, setSalvando] = useState(false)
-  const [erro, setErro] = useState('')
-  const submitLockRef = useRef(false)
-
-  if (!open || !profissional) return null
-
-  const profissionalId = profissional.uid || profissional.id
-  const profissionalNome = pickText(profissional.nome, profissional.profile?.nome, 'Profissional')
-  const profissao = pickText(
-    servico?.titulo,
-    servico?.nome,
-    profissional.profTitulo,
-    profissional.profile?.profTitulo,
-    profissional.profissional?.profTitulo,
-    profissional.correTitulo,
-    profissional.corre?.titulo,
-    'Profissional'
-  )
-  const agendaAberta =
-    profissional.agendaAberta ??
-    profissional.profile?.agendaAberta ??
-    profissional.profissional?.agendaAberta ??
-    true
-  const nota = Number(
-    profissional.notaMedia ||
-      profissional.rating ||
-      profissional.trustStats?.notaMedia ||
-      profissional.trustStats?.rating ||
-      profissional.profissional?.notaMedia ||
-      0
-  )
-  const avaliacoes = Number(
-    profissional.avaliacoesCount ||
-      profissional.qtdAvaliacoes ||
-      profissional.trustStats?.avaliacoes ||
-      profissional.trustStats?.reviews ||
-      profissional.profissional?.avaliacoesCount ||
-      0
-  )
-  const avatarUrl = getAvatarUrl(profissional)
-  const descricaoLength = descricao.length
-
-  async function enviar() {
-    if (!profissionalId || salvando || submitLockRef.current) return
-    submitLockRef.current = true
-
-    setSalvando(true)
-    setErro('')
-
-    try {
-      const authUser = auth.currentUser
-      const clienteId = authUser?.uid || localStorage.getItem('meuId') || ''
-      const clienteNome = localStorage.getItem('meuNome') || authUser?.displayName || 'Cliente'
-      const contractableService = resolveContractableService(profissional, servico)
-      if (!contractableService) {
-        throw new Error('Este perfil ainda não possui um serviço ativo para agendamento.')
-      }
-
-      await createPrivateRequest({
-        database,
-        cliente: {
-          uid: clienteId,
-          nome: clienteNome,
-          fotoURL: authUser?.photoURL || '',
-        },
-        profissional: {
-          ...profissional,
-          uid: profissionalId,
-          id: profissionalId,
-          nome: profissionalNome,
-        },
-        servico: contractableService,
-        tipo: 'agendamento',
-        agendamento: {
-          data,
-          hora,
-          duracao,
-          descricao,
-          valor,
-        },
-      })
-
-      onClose?.()
-    } catch (error) {
-      setErro(error?.message || 'Não foi possível enviar a solicitação. Tente novamente.')
-    } finally {
-      submitLockRef.current = false
-      setSalvando(false)
-    }
+function RequestForm({ uid, type, provider, service, availability, busy, begin, end, onCreated, onClose }) {
+  const scheduled = type === 'agendamento'
+  const schedule = availability.schedule
+  const area = availability.area
+  const timeZone = schedule?.timeZone || DEFAULT_WORK_TIME_ZONE
+  const [slot, setSlot] = useState(() => initialSlot(schedule, Date.now()))
+  const [duration, setDuration] = useState('1h')
+  const [description, setDescription] = useState('')
+  const [amount, setAmount] = useState('')
+  const modes = workServiceModes(area, service)
+  const [selectedMode, setSelectedMode] = useState('')
+  const [place, setPlace] = useState(null)
+  const [error, setError] = useState('')
+  const mode = modes.length === 1 ? modes[0] : selectedMode
+  const needsLocation = mode === 'client_address' && area?.radiusKm > 0
+  const coverage = needsLocation ? clientAddressCoverage(area, place?.point) : 'inside'
+  const now = Date.now()
+  let availabilityError = ''
+  if (scheduled && !availability.agendaOpen) availabilityError = WORK_REQUEST_MESSAGES.professional_agenda_closed
+  if (!scheduled && !availability.acceptsImmediate) availabilityError = WORK_REQUEST_MESSAGES.professional_work_paused
+  else if (!scheduled && !canStartWorkNow(schedule, now)) availabilityError = WORK_REQUEST_MESSAGES.work_hours_closed
+  if (area && !modes.length) availabilityError = WORK_REQUEST_MESSAGES.work_mode_unavailable
+  let slotError = ''
+  if (scheduled && slot.date && slot.time) {
+    try { validateWorkAppointment(schedule, { data: slot.date, hora: slot.time, duracao: duration }, now) }
+    catch (problem) { slotError = WORK_REQUEST_MESSAGES[problem.code] || WORK_REQUEST_MESSAGES.work_appointment_invalid }
   }
 
-  return (
-    <div
-      className="fixed inset-0 z-[999999] flex items-center justify-center bg-slate-950/82 px-3 py-3 text-slate-950 backdrop-blur-md md:px-4 md:py-6"
-      onMouseDown={(event) => {
-        if (!submitLockRef.current && !salvando && event.target === event.currentTarget) onClose?.()
-      }}
-    >
-      <motion.div
-        initial={{ opacity: 0, y: 18, scale: 0.98 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
-        transition={{ duration: 0.22, ease: 'easeOut' }}
-        className="relative flex max-h-[96dvh] w-full max-w-[440px] flex-col overflow-hidden rounded-[24px] border border-white/70 bg-white shadow-[0_28px_90px_rgba(2,6,23,0.45)]"
-      >
-        <div className="flex items-center justify-between px-4 pb-2 pt-4 md:px-5 md:pt-5">
-          <button
-            type="button"
-            onClick={() => {
-              if (!submitLockRef.current && !salvando) onClose?.()
-            }}
-            disabled={salvando}
-            className="grid h-9 w-9 place-items-center rounded-full text-xl font-black text-slate-900 transition hover:bg-slate-100 active:scale-95"
-            aria-label="Voltar"
-          >
-            ←
-          </button>
-          <h2 className="text-sm font-black text-slate-950 md:text-base">Agendar serviço</h2>
-          <button
-            type="button"
-            onClick={() => {
-              if (!submitLockRef.current && !salvando) onClose?.()
-            }}
-            disabled={salvando}
-            className="grid h-9 w-9 place-items-center rounded-full text-xl font-black text-slate-900 transition hover:bg-slate-100 active:scale-95"
-            aria-label="Fechar agenda"
-          >
-            ×
-          </button>
-        </div>
+  async function send(event) {
+    event.preventDefault()
+    if (availabilityError || slotError || (area && !mode) || coverage !== 'inside' || !begin()) return
+    setError('')
+    try {
+      const user = auth.currentUser
+      if (!uid || user?.uid !== uid) throw new Error('Entre novamente para enviar a solicitação.')
+      const request = await createPrivateRequest({
+        database,
+        cliente: { uid, nome: user.displayName || 'Cliente', fotoURL: user.photoURL || '' },
+        profissional: provider, servico: service, tipo: type,
+        serviceMode: mode || undefined, serviceLocation: needsLocation ? place?.request : undefined,
+        agendamento: {
+          ...(scheduled ? { data: slot.date, hora: slot.time, duracao: duration } : {}),
+          descricao: description, valor: amount,
+        },
+      })
+      if (auth.currentUser === user) { onCreated?.(request); onClose?.() }
+    } catch (problem) {
+      if (problem.code !== 'client_direct_subscription_required') setError(problem.message || 'Não foi possível enviar a solicitação. Tente novamente.')
+    } finally { end() }
+  }
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4 md:px-5">
-          <section className="rounded-[18px] border border-slate-100 bg-white p-3 shadow-[0_14px_34px_rgba(15,23,42,0.08)]">
-            <div className="flex items-center gap-3">
-              <div
-                className="grid h-16 w-16 shrink-0 place-items-center overflow-hidden rounded-full bg-blue-50 bg-cover bg-center text-lg font-black text-blue-700 ring-4 ring-slate-100"
-                style={avatarUrl ? { backgroundImage: `url(${JSON.stringify(avatarUrl)})` } : undefined}
-              >
-                {avatarUrl ? <span className="sr-only">{profissionalNome}</span> : getInitials(profissionalNome)}
-              </div>
-
-              <div className="min-w-0">
-                <div className="truncate text-base font-black text-slate-950">{profissionalNome}</div>
-                <div className="truncate text-xs font-semibold text-slate-500">{profissao}</div>
-                <div className="mt-1 flex items-center gap-1.5 text-xs font-black text-emerald-600">
-                  <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.12)]" />
-                  {agendaAberta ? 'Disponível hoje' : 'Agenda fechada'}
-                </div>
-                <div className="mt-1 flex items-center gap-1 text-xs font-bold text-slate-700">
-                  <span className="text-amber-400">★</span>
-                  {nota > 0 ? nota.toFixed(1) : '--'}
-                  {avaliacoes > 0 ? <span className="font-semibold text-slate-500">({avaliacoes} avaliações)</span> : null}
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <section className="mt-4">
-            <div className="text-sm font-black text-slate-950">Quando você precisa?</div>
-            <div className="mt-2 grid grid-cols-2 gap-2.5">
-              <label className="relative min-h-[88px] overflow-hidden rounded-[14px] border border-slate-200 bg-white p-3 shadow-[0_10px_24px_rgba(15,23,42,0.08)]">
-                <span className="flex items-center gap-2 text-xs font-black text-blue-600">
-                  <IconCalendar />
-                  Data
-                </span>
-                <span className="mt-2 block text-[11px] font-black leading-tight text-slate-900">{formatDateLabel(data)}</span>
-                <span className="absolute bottom-3 right-3 text-slate-500">⌄</span>
-                <input
-                  type="date"
-                  value={data}
-                  onChange={(event) => setData(event.target.value)}
-                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                  aria-label="Data do serviço"
-                />
-              </label>
-
-              <label className="relative min-h-[88px] overflow-hidden rounded-[14px] border border-slate-200 bg-white p-3 shadow-[0_10px_24px_rgba(15,23,42,0.08)]">
-                <span className="flex items-center gap-2 text-xs font-black text-slate-500">
-                  <IconClock />
-                  Horário
-                </span>
-                <span className="mt-2 block text-[11px] font-black leading-tight text-slate-900">{hora}</span>
-                <span className="absolute bottom-3 right-3 text-slate-500">⌄</span>
-                <input
-                  type="time"
-                  value={hora}
-                  onChange={(event) => setHora(event.target.value)}
-                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                  aria-label="Horário do serviço"
-                />
-              </label>
-            </div>
-          </section>
-
-          <section className="mt-4">
-            <div className="text-sm font-black text-slate-950">Duração aproximada</div>
-            <div className="mt-2 flex gap-2 overflow-x-auto pb-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-              {durationOptions.map((option) => {
-                const active = duracao === option.value
-                return (
-                  <button
-                    key={option.value}
-                    type="button"
-                    onClick={() => setDuracao(option.value)}
-                    className={[
-                      'h-10 shrink-0 rounded-[13px] border px-3 text-xs font-black transition active:scale-95',
-                      active
-                        ? 'border-blue-600 bg-blue-600 text-white shadow-[0_10px_22px_rgba(37,99,235,0.24)]'
-                        : 'border-slate-200 bg-white text-slate-700',
-                    ].join(' ')}
-                  >
-                    {option.label}
-                  </button>
-                )
-              })}
-              <button
-                type="button"
-                onClick={() => setDuracao('1 dia')}
-                className={[
-                  'grid h-10 w-10 shrink-0 place-items-center rounded-[13px] border text-lg font-black transition active:scale-95',
-                  duracao === '1 dia'
-                    ? 'border-blue-600 bg-blue-600 text-white shadow-[0_10px_22px_rgba(37,99,235,0.24)]'
-                    : 'border-slate-200 bg-white text-slate-700',
-                ].join(' ')}
-                aria-label="Selecionar duração de um dia"
-                title="1 dia"
-              >
-                +
-              </button>
-            </div>
-          </section>
-
-          <label className="mt-4 block">
-            <span className="text-sm font-black text-slate-950">Descreva o serviço</span>
-            <div className="mt-2 rounded-[15px] border border-slate-200 bg-white p-3 shadow-[0_10px_24px_rgba(15,23,42,0.07)] focus-within:border-blue-400 focus-within:ring-4 focus-within:ring-blue-100">
-              <textarea
-                rows={4}
-                maxLength={200}
-                value={descricao}
-                onChange={(event) => setDescricao(event.target.value)}
-                placeholder="Ex: Preciso instalar uma torneira..."
-                className="min-h-[88px] w-full resize-none bg-transparent text-sm font-semibold leading-relaxed text-slate-800 outline-none placeholder:text-slate-400"
-              />
-              <div className="text-right text-[11px] font-bold text-slate-400">{descricaoLength}/200</div>
-            </div>
-          </label>
-
-          <section className="mt-4">
-            <div className="text-sm font-black text-slate-950">Valor que você pretende pagar (opcional)</div>
-            <div className="mt-2 flex gap-2">
-              {valueOptions.map((option) => {
-                const active = safeStr(valor) === option.value
-                return (
-                  <button
-                    key={option.value}
-                    type="button"
-                    onClick={() => setValor(option.value)}
-                    className={[
-                      'h-9 flex-1 rounded-full border px-2 text-xs font-black transition active:scale-95',
-                      active ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-700',
-                    ].join(' ')}
-                  >
-                    {option.label}
-                  </button>
-                )
-              })}
-              <button
-                type="button"
-                onClick={() => setValor('')}
-                className="h-9 flex-1 rounded-full border border-slate-200 bg-white px-2 text-xs font-black text-slate-700 transition active:scale-95"
-              >
-                Outro
-              </button>
-            </div>
-
-            <label className="mt-2 flex min-h-[48px] items-center justify-between gap-3 rounded-[14px] border border-slate-200 bg-white px-3 shadow-[0_10px_24px_rgba(15,23,42,0.07)] focus-within:border-blue-400 focus-within:ring-4 focus-within:ring-blue-100">
-              <span className="flex min-w-0 flex-1 items-center gap-2 text-sm font-black text-blue-600">
-                <span className="grid h-5 w-5 place-items-center rounded-full border border-blue-100 text-[10px]">R$</span>
-                <input
-                  value={valor}
-                  onChange={(event) => setValor(event.target.value)}
-                  placeholder="A combinar"
-                  inputMode="decimal"
-                  className="min-w-0 flex-1 bg-transparent font-black text-blue-600 outline-none placeholder:text-blue-400"
-                  aria-label="Valor pretendido"
-                />
-              </span>
-              <span className="flex items-center gap-1 text-[11px] font-bold text-slate-600">
-                Editável
-                <IconEdit />
-              </span>
-            </label>
-          </section>
-
-          <div className="mt-4 flex items-start gap-2 rounded-[15px] border border-blue-100 bg-blue-50 px-3 py-3 text-[11px] font-semibold leading-snug text-slate-500">
-            <span className="mt-0.5 text-blue-600">
-              <IconInfo />
-            </span>
-            O profissional receberá sua solicitação e poderá aceitar ou combinar outro horário.
-          </div>
-
-          {erro ? (
-            <div role="alert" className="mt-3 rounded-[14px] border border-red-200 bg-red-50 px-3 py-2.5 text-xs font-bold text-red-700">
-              {erro}
-            </div>
-          ) : null}
-
-          <motion.button
-            type="button"
-            whileTap={{ scale: 0.98 }}
-            disabled={salvando || !profissionalId}
-            onClick={enviar}
-            className="mt-4 h-14 w-full rounded-[18px] bg-[linear-gradient(135deg,#2557ff_0%,#16bdd7_100%)] px-4 text-sm font-black text-white shadow-[0_16px_34px_rgba(37,99,235,0.34)] transition disabled:cursor-not-allowed disabled:opacity-65"
-          >
-            {salvando ? 'Enviando...' : 'Enviar solicitação'}
-          </motion.button>
-        </div>
-      </motion.div>
+  const hours = describeProfessionalHours(availability, now)
+  return <form onSubmit={send} className="space-y-4">
+    <div className="border-b border-slate-200 pb-3">
+      <h3 className="text-base font-black text-blue-950">{provider.nome || 'Profissional'}</h3>
+      <p className="text-sm text-slate-700">{service.nome || service.titulo || 'Serviço solicitado'}</p>
+      {hours ? <p className="mt-1 text-xs font-bold text-blue-800">{hours}</p> : null}
     </div>
-  )
+
+    {area ? <div>
+      <label className="block text-sm font-bold text-slate-900">Modalidade de atendimento
+        <select value={mode} disabled={modes.length < 2} className={field} onChange={(event) => {
+          setSelectedMode(event.target.value)
+          setPlace(null)
+          setError('')
+        }}>
+          {modes.length !== 1 ? <option value="">Escolha uma opção</option> : null}
+          {modes.map((item) => <option key={item} value={item}>{SERVICE_MODES[item]}</option>)}
+        </select>
+      </label>
+      {mode === 'client_address' && area.radiusKm === 0 ? <p className="mt-1 text-xs text-slate-600">Atendimento sem limite de distância.</p> : null}
+      {needsLocation ? <p className="mt-1 text-xs text-slate-600">Até {area.radiusKm} km de {area.regionLabel}, em linha reta.</p> : null}
+      {mode === 'own_location' ? <p className="mt-1 text-xs text-slate-600">Combine o endereço pelo chat após a resposta do profissional.</p> : null}
+    </div> : null}
+    {needsLocation ? <ServiceLocationPicker uid={uid} area={area} value={place} onChange={setPlace} /> : null}
+
+    {scheduled ? <section className="space-y-2 border-t border-slate-100 pt-3">
+      <p className="text-sm font-bold text-slate-900">Data e horário</p>
+      <p className="text-xs text-slate-600">Fuso do atendimento {timeZone}. O agendamento depende da confirmação do profissional.</p>
+      <div className="grid grid-cols-2 gap-2">
+        <label className="text-xs font-bold text-slate-800">Data do serviço<input className={field} type="date" required min={workLocalDateTime(now, timeZone).date}
+          value={slot.date} onChange={(event) => setSlot({ ...slot, date: event.target.value })} /></label>
+        <label className="text-xs font-bold text-slate-800">Horário do serviço<input className={field} type="time" required
+          value={slot.time} onChange={(event) => setSlot({ ...slot, time: event.target.value })} /></label>
+      </div>
+      <label className="block text-xs font-bold text-slate-800">Duração prevista<select className={field} value={duration} onChange={(event) => setDuration(event.target.value)}>
+        {durations.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select></label>
+      {slotError ? <p role="alert" className="text-xs font-bold text-rose-800">{slotError}</p> : null}
+    </section> : null}
+
+    <label className="block text-sm font-bold text-slate-900">Descreva o serviço
+      <textarea className={field + ' py-2'} rows={3} maxLength={200} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Ex.: preciso instalar uma torneira." />
+    </label>
+    {scheduled ? <div>
+      <label className="block text-sm font-bold text-slate-900">Valor pretendido (opcional)
+        <input maxLength={80} className={field} value={amount} inputMode="decimal" onChange={(event) => setAmount(event.target.value)} placeholder="A combinar" />
+      </label>
+      <div className="mt-1 flex flex-wrap gap-1.5">
+        {['R$ 50', 'R$ 100', 'R$ 150'].map((preset) => <button type="button" key={preset} onClick={() => setAmount(preset)} aria-pressed={amount === preset}
+          className="min-h-10 rounded-full border border-blue-100 px-3 text-xs font-bold text-blue-800 aria-pressed:bg-blue-100">{preset}</button>)}
+      </div>
+    </div> : null}
+    {error || availabilityError ? <p role="alert" className="rounded-lg bg-rose-50 p-2 text-sm text-rose-800">{error || availabilityError}</p> : null}
+    <button type="submit" disabled={busy || Boolean(availabilityError || slotError) || (Boolean(area) && !mode) || coverage !== 'inside'}
+      className="min-h-11 w-full rounded-full bg-blue-700 px-4 text-sm font-black text-white hover:bg-blue-800 disabled:opacity-45">
+      {busy ? 'Enviando…' : 'Enviar solicitação'}
+    </button>
+  </form>
+}
+
+export default function ModalAgenda({ open, onClose, profissional, servico = null, tipo = 'agendamento', onCreated }) {
+  const uid = auth.currentUser?.uid || ''
+  const id = profissional?.uid || profissional?.id || ''
+  const policies = useProfessionalAvailability(uid, open && id ? [id] : [])
+  const [busy, setBusy] = useState(false)
+  const locked = useRef(false)
+  const back = useRef(null)
+  const close = () => { if (!locked.current) onClose?.() }
+  useEffect(() => { if (open) back.current?.focus() }, [open])
+  if (!open || !profissional) return null
+  const service = resolveContractableService(profissional, servico)
+  const availability = policies.data[id]
+  const title = tipo === 'agendamento' ? 'Agendar serviço' : 'Solicitar serviço'
+
+  return <div className="fixed inset-0 z-[999999] flex items-end justify-center bg-slate-900/40 p-2 sm:items-center" onMouseDown={(event) => {
+    if (event.target === event.currentTarget) close()
+  }}>
+    <section role="dialog" aria-modal="true" aria-label={title} data-work-request={tipo}
+      onKeyDown={(event) => { if (event.key === 'Escape') close() }}
+      className="flex max-h-[96dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl bg-white text-slate-950">
+      <header className="flex shrink-0 items-center gap-3 border-b border-slate-200 px-3 py-2.5">
+        <button ref={back} type="button" onClick={close} disabled={busy} aria-label="Voltar" className="grid size-11 place-items-center rounded-full bg-blue-50 text-blue-800"><AccountIcon name="back" /></button>
+        <h2 className="border-l-[3px] border-[#ffd21a] pl-2 text-lg font-black">{title}</h2>
+      </header>
+      <div className="overflow-y-auto px-3 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+        {!uid ? <p role="alert" className="text-sm text-slate-700">Entre para enviar uma solicitação.</p>
+          : !service ? <p role="alert" className="text-sm text-slate-700">Escolha um serviço ativo no portfólio.</p>
+          : policies.loading ? <p role="status" className="text-sm text-slate-600">Consultando disponibilidade…</p>
+          : policies.error ? <p role="alert" className="text-sm text-rose-800">Não foi possível consultar a disponibilidade. <button type="button" className="min-h-11 font-bold text-blue-800" onClick={policies.reload}>Tentar novamente</button></p>
+          : availability ? <RequestForm key={[uid, id, tipo, service.id].join(':')} uid={uid} type={tipo} provider={profissional} service={service}
+            availability={availability} busy={busy} onCreated={onCreated} onClose={onClose}
+            begin={() => { if (locked.current) return false; locked.current = true; setBusy(true); return true }}
+            end={() => { locked.current = false; setBusy(false) }} />
+          : <p role="alert" className="text-sm text-slate-700">Este perfil não está disponível para novas solicitações.</p>}
+      </div>
+    </section>
+  </div>
 }
