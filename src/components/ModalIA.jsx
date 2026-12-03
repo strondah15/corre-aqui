@@ -536,7 +536,7 @@ export default function ModalIA({ open, onClose, meuNome: meuNomeProp, meuId: me
               <span className="text-slate-400">•</span>
               <span className="rounded-[11px] bg-white/75 px-2.5 py-1.5 md:rounded-[13px] md:px-3 md:py-2">R$ {valorFinal != null ? Number(valorFinal).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : 'A combinar'}</span>
               <span className="text-slate-400">•</span>
-              <span className="rounded-[11px] bg-white/75 px-2.5 py-1.5 md:rounded-[13px] md:px-3 md:py-2">{usarLocal ? '⌖ Com localização' : 'Sem localização'}</span>
+              <span className="rounded-[11px] bg-white/75 px-2.5 py-1.5 md:rounded-[13px] md:px-3 md:py-2">{serviceLocation?.request ? '⌖ Com localização' : 'Sem localização'}</span>
             </div>
           </section>
 

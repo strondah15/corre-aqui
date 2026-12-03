@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { groupDiscoveryMarkers } from '../src/lib/discoveryMapMarkers.js'
 import {
   createMapNavigationResources,
   createMapNavigationSession,
@@ -15,6 +16,22 @@ const fixture = {
   routes: [{ distance: 1_500, duration: 240, geometry: { coordinates: [[-43.18, -22.91], [-43.17, -22.92]] } }],
 }
 const response = () => ({ ok: true, json: async () => fixture })
+
+test('agrupa marcadores próximos no zoom atual e não cria pontos para resultados sem localização', () => {
+  const markers = [
+    { id: 'a', lat: -22.91, lng: -43.18, title: 'Primeiro' },
+    { id: 'b', lat: -22.92, lng: -43.18, title: 'Segundo' },
+    { id: 'c', lat: null, lng: -43.18 },
+    { id: 'd', lat: 0, lng: 0 },
+    { id: 'e', lat: -91, lng: 1 },
+  ]
+  const projected = (scale) => ([lat, lng]) => ({ x: (lng + 45) * scale, y: (-lat - 22) * scale })
+  const near = groupDiscoveryMarkers(markers, projected(100))
+  assert.equal(near.length, 1)
+  assert.deepEqual(near[0].point, [-22.91, -43.18])
+  assert.deepEqual(near[0].items.map(({ id }) => id), ['a', 'b'])
+  assert.deepEqual(groupDiscoveryMarkers(markers, projected(10_000)).map(({ items }) => items[0].id), ['a', 'b'])
+})
 
 test('coordenadas equivalentes compartilham a chave, e coordenadas inválidas são rejeitadas', () => {
   assert.deepEqual(mapPoint('0', 180), [0, 180])

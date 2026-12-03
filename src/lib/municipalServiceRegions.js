@@ -7,9 +7,24 @@ const regions = rows.map(([id, name, uf, lat, lng]) => ({
   id, label: name + ' · ' + uf, center: { lat, lng }, search: normalize(name + ' ' + uf),
 }))
 const byId = new Map(regions.map((region) => [region.id, region]))
+const byPublicName = new Map()
+for (const region of regions) {
+  const key = region.search
+  byPublicName.set(key, byPublicName.has(key) ? null : region)
+}
 
 export function municipalServiceRegion(id) {
   return byId.get(id) || null
+}
+
+export function municipalServiceRegionForPublicName(city, uf) {
+  if (typeof city !== 'string' || city.length > 120) return null
+  const state = String(uf || '').trim()
+  const name = normalize(city)
+  const key = /^[a-z]{2}$/i.test(state) && !name.endsWith(' ' + state.toLowerCase())
+    ? normalize(city + ' ' + state)
+    : name
+  return byPublicName.get(key) || null
 }
 
 export function searchMunicipalServiceRegions(query) {

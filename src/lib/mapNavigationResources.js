@@ -30,10 +30,12 @@ export function routeCoordinates(start, destination) {
 export function createMapNavigationResources({
   now = Date.now,
   request = (...args) => fetch(...args),
+  minRequestIntervalMs = 0,
 } = {}) {
   const routes = new Map()
   const pending = new Map()
   const cameras = new Map()
+  let lastRequestAt = -Infinity
 
   async function fetchRoute(coords, controller) {
     const timeout = setTimeout(() => controller.abort(), ROUTE_TIMEOUT_MS)
@@ -78,6 +80,11 @@ export function createMapNavigationResources({
       routes.delete(coords)
       let entry = pending.get(coords)
       if (!entry) {
+        const requestedAt = now()
+        if (requestedAt - lastRequestAt < minRequestIntervalMs) {
+          return { promise: Promise.reject(new Error('map_route_cooldown')), release() {} }
+        }
+        lastRequestAt = requestedAt
         const controller = new AbortController()
         entry = { controller, consumers: 0 }
         pending.set(coords, entry)
@@ -115,7 +122,7 @@ export function createMapNavigationResources({
   }
 }
 
-export function createMapNavigationSession(auth, subscribeSessionEnding) {
+export function createMapNavigationSession(auth, subscribeSessionEnding, resourceOptions) {
   let current
   const signedOutOwners = new WeakSet()
 
@@ -132,7 +139,7 @@ export function createMapNavigationSession(auth, subscribeSessionEnding) {
       if (owner !== auth.currentUser || !owner || signedOutOwners.has(owner)) return null
       if (current?.owner === owner) return current.resources
       if (current) drop(current)
-      const session = { owner, resources: createMapNavigationResources() }
+      const session = { owner, resources: createMapNavigationResources(resourceOptions) }
       current = session
       session.stopAuth = auth.onAuthStateChanged((user) => {
         if (user !== owner) drop(session)

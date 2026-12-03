@@ -1470,7 +1470,7 @@ function AccountDrawer({ open, suspended, onClose, uid, initialTab = "config", i
 
                     <button type="button" aria-expanded={addressMapOpen} onClick={() => setAddressMapOpen((open) => !open)}
                       className="mt-2 min-h-11 text-sm font-bold text-blue-800">{addressMapOpen ? "Fechar mapa" : "Marcar este endereço no mapa"}</button>
-                    {addressMapOpen ? <ServicePointMap center={addressDraft} onSelect={(point) => {
+                    {addressMapOpen ? <ServicePointMap center={addressDraft} onClose={() => setAddressMapOpen(false)} onSelect={(point) => {
                       if (auth.currentUser?.uid !== uid) return;
                       setAddressDraft((current) => ({ ...current, ...point }));
                       setAddressMapOpen(false);

@@ -18,6 +18,7 @@ import { registrarMensagemSistemaConfiavel } from '@/lib/trustedSystemChat'
 import { getAuthorizedPhoneHref } from '@/lib/serviceExperience'
 import { attendancePricePresentation } from '@/lib/attendancePricing'
 import { createChatHref, getChatReturnHref, normalizeChatOrigin, prefetchChatRoute } from '@/lib/chatNavigation'
+import { orderMapLocations } from '@/lib/mapDiscovery'
 
 const MapinhaModal = dynamic(() => import('@/components/MapinhaModal'), { ssr: false })
 const LIST_STATE_PREFIX = 'correAqui:listState:v2'
@@ -255,22 +256,11 @@ function FeatureCard({ icon, title, text }) {
   )
 }
 
-function MiniMapPreview({ onOpen, disabled }) {
+function MiniMapPreview({ onOpen, disabled, approximate }) {
   return (
     <div className="relative min-h-[145px] overflow-hidden rounded-[18px] border border-blue-100 bg-blue-50 shadow-inner md:min-h-[300px] md:rounded-[24px]">
-      <div
-        className="absolute inset-0 opacity-90"
-        style={{
-          backgroundImage:
-            "linear-gradient(180deg, rgba(255,255,255,.22), rgba(239,246,255,.5)), url('/cliente-home-map-bg-v3.webp')",
-          backgroundSize: 'cover',
-          backgroundPosition: 'center',
-        }}
-      />
-      <div className="absolute left-[16%] top-[18%] -rotate-[54deg] text-sm font-semibold text-[#07184b] opacity-80">Rua das Flores</div>
-      <div className="absolute right-[6%] top-[24%] rotate-[28deg] text-sm font-semibold text-[#07184b] opacity-80">Rua das Palmeiras</div>
-      <div className="absolute bottom-[18%] right-[17%] rotate-[26deg] text-sm font-semibold text-[#07184b] opacity-80">Rua das Acácias</div>
-      <div className="absolute bottom-[22%] left-[27%] -rotate-[64deg] text-sm font-semibold text-[#07184b] opacity-80">Av. Central</div>
+      <div className="corre-map-backdrop absolute inset-0 bg-cover bg-center opacity-55" aria-hidden="true" />
+      {approximate ? <span className="absolute top-2 left-2 rounded-full bg-white px-2 py-1 text-xs font-semibold text-blue-950">Região aproximada</span> : null}
       <div className="absolute left-1/2 top-[35%] -translate-x-1/2 text-blue-600 drop-shadow-[0_18px_26px_rgba(37,99,235,0.35)]">
         <IconPin className="h-12 w-12 md:h-24 md:w-24" />
       </div>
@@ -281,7 +271,7 @@ function MiniMapPreview({ onOpen, disabled }) {
         disabled={disabled}
         className="absolute bottom-2 right-2 inline-flex h-9 items-center gap-1 rounded-[14px] border border-blue-100 bg-white/95 px-2.5 text-xs font-black text-blue-700 shadow-[0_12px_26px_rgba(15,72,150,0.12)] transition active:scale-[0.98] disabled:opacity-55 md:bottom-4 md:right-4 md:h-14 md:gap-2 md:rounded-[20px] md:px-5 md:text-lg md:shadow-[0_16px_34px_rgba(15,72,150,0.14)]"
       >
-        Abrir no mapa
+        {disabled ? 'Localização indisponível' : 'Abrir no mapa'}
         <IconExternal className="h-4 w-4 md:h-5 md:w-5" />
       </button>
     </div>
@@ -434,7 +424,8 @@ function PedidoDetalhe() {
     return prefetchChatRoute(router, chatPrefetchesRef.current, pedidoId, voltar)
   }, [pedidoId, podeAbrirChat, router, voltar])
   const criadoEm = pedido?.criadoEm || pedido?.createdAt || pedido?.atualizadoEm
-  const localOk = pedido?.local?.lat != null && pedido?.local?.lng != null
+  const mapLocations = orderMapLocations(pedido, auth.currentUser === user ? user?.uid : '', pedido === privatePedido && Boolean(pedido?._private))
+  const localOk = Boolean(mapLocations.pedidoLocal)
 
   const categoryMeta = useMemo(
     () => getCategoryById(pedido?.categoriaId || pedido?.categoria || pedido?.category),
@@ -696,7 +687,7 @@ function PedidoDetalhe() {
             </div>
 
             <aside className="grid content-start gap-3 md:gap-5">
-              <MiniMapPreview onOpen={() => setMapOpen(true)} disabled={!localOk} />
+              <MiniMapPreview onOpen={() => setMapOpen(true)} disabled={!localOk} approximate={localOk && !mapLocations.allowRoute} />
 
               <div className="rounded-[18px] border border-white/10 bg-[#0f1b2d] p-3 shadow-[0_12px_26px_rgba(0,0,0,0.18)] md:rounded-[24px] md:p-5">
                 <div className="text-sm font-black text-white md:text-lg">Enviado por</div>
@@ -754,7 +745,7 @@ function PedidoDetalhe() {
 
         <div className="mt-4 hidden grid-cols-2 gap-2 rounded-[20px] border border-white/10 bg-[#0f1b2d] p-2 shadow-[0_14px_36px_rgba(0,0,0,0.20)] md:mt-5 md:grid md:gap-0 md:rounded-[24px] md:p-4 xl:grid-cols-4 xl:divide-x xl:divide-white/10">
           <FeatureCard icon={<IconShield className="h-8 w-8" />} title="Comunique-se" text="Converse no chat após o aceite" />
-          <FeatureCard icon={<IconRoute className="h-8 w-8" />} title="Rota rápida" text="Veja a melhor rota até o local" />
+          <FeatureCard icon={<IconRoute className="h-8 w-8" />} title="Mapa do pedido" text={mapLocations.allowRoute ? 'Veja a rota até o local' : 'Consulte a região publicada'} />
           <FeatureCard icon={<IconDollar className="h-8 w-8" />} title="Pagamento seguro" text="Combine tudo antes de concluir" />
           <FeatureCard icon={<IconStar className="h-8 w-8" />} title="Avaliação" text="Ambos avaliam após concluir o pedido" />
         </div>
@@ -804,12 +795,12 @@ function PedidoDetalhe() {
         </div>
       </section>
 
-      {mapOpen ? (
+      {mapOpen && localOk ? (
         <MapinhaModal
           open={mapOpen}
           onClose={() => setMapOpen(false)}
-          pedidoLocal={pedido?.local || null}
-          aceiteLocal={pedido?.aceite?.local || null}
+          {...mapLocations}
+          myUid={user?.uid}
           titulo={pedido?.titulo || 'Corre aqui'}
           infoExtra={{
             status: pedido?.status || 'aberto',

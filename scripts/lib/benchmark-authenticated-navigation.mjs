@@ -155,7 +155,7 @@ export async function benchmarkAuthenticatedNavigation({ cdp, evaluate, until, n
     await step('Agenda → Home', click('button[title="Início"]'), `${visible('input[placeholder="buscar trabalho perto"]')}`)
     await step('Central de chat', click('button[title="Chat"]'), `${visible('[aria-label="Central de comunicação"]')}`)
     await step('Central de chat → Home', click('button[title="Início"]'), `${visible('input[placeholder="buscar trabalho perto"]')}`)
-    await map('button[title="Mapa ao vivo"]')
+    await map('button[title="Pedidos no mapa"]')
   }
 
   for (const [destination, home, journey] of [

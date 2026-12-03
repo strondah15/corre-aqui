@@ -6,6 +6,8 @@ import { workServiceModes, WorkAvailabilityError } from './professionalAvailabil
 import { isWorkIdentity, professionalCoverageArea, publicWorkAvailability, readProfessionalWorkPreferences, resolveServiceLocation } from './professionalAvailabilityServer.js'
 import { normalizeProfessionalSearch, PROFESSIONAL_SEARCH_GROUPS, scoreProfessionalSearch, sortProfessionalSearchResults } from './professionalSearch.js'
 import { directoryPublicRow, isSearchCategoryMatch, profileSearchFields, serviceSearchFields, supportsSearchMode } from './professionalSearchProfile.js'
+import { mapDiscoveryReference } from './mapDiscovery.js'
+import { knownProfessionalMapLocation, professionalMapDiscoveryRow } from './professionalMapDiscovery.js'
 
 const SCAN_LIMIT = 40
 const DISCOVERY_SCAN_LIMIT = 16
@@ -22,7 +24,8 @@ export function checkedProfessionalSearchInput(input) {
   const validCursor = typeof cursor === 'string' && (cursor.startsWith('i1.') ? /^[A-Za-z0-9_.-]{1,512}$/.test(cursor) : /^[A-Za-z0-9_-]{0,200}$/.test(cursor))
   if (typeof query !== 'string' || query.length > 80 || !['corre', 'profissional'].includes(mode)
     || typeof categoryId !== 'string' || (categoryId && !getCategoryById(categoryId))
-    || !validCursor || !['search', 'discover'].includes(view)
+    || !validCursor || !['search', 'discover', 'map'].includes(view)
+    || (view === 'map' && !location)
     || (view === 'discover' && (query.trim() || categoryId || cursor || location))) {
     throw new WorkAvailabilityError('professional_search_invalid')
   }
@@ -34,10 +37,13 @@ async function searchProfile(database, candidate, input, point, now) {
   const { mode, terms, categoryId } = input
   const readiness = isPublicWorkProfileReady(profile)
   if (!readiness.ready || readiness.uid !== id || !supportsSearchMode(readiness, mode)) return null
+  const mapping = input.view === 'map'
+  const mapRecord = mapping ? await readProfessionalWorkPreferences(database, id) : null
+  if (mapping && !knownProfessionalMapLocation(mapRecord?.area, readiness.region.city, profile.uf || profile.estado, point)) return null
   const fields = profileSearchFields(profile, readiness, mode)
   const profileScore = isSearchCategoryMatch(readiness.categories, categoryId) ? scoreProfessionalSearch(terms, fields) : null
   // Search the active catalog even when the profile itself does not match a category or a keyword.
-  const catalog = terms.length || categoryId
+  const catalog = terms.length || categoryId || mapping
     ? await listPublicProfessionalServices({ database, professionalId: id, knownPublicProfile: profile, now })
     : null
   const services = (catalog?.services || []).filter((service) => isSearchCategoryMatch([service.categoriaId], categoryId))
@@ -48,7 +54,7 @@ async function searchProfile(database, candidate, input, point, now) {
   if (profileScore === null && !services.length) return null
 
   const [record, presenceSnapshot, immediateSnapshot] = await Promise.all([
-    readProfessionalWorkPreferences(database, id),
+    mapping ? mapRecord : readProfessionalWorkPreferences(database, id),
     database.ref('publicAvailability/' + id).get(),
     database.ref('users/' + id + '/settings/work/acceptNewServices').get(),
   ])
@@ -60,11 +66,13 @@ async function searchProfile(database, candidate, input, point, now) {
   const best = services.map((match) => {
     const modes = workServiceModes(area, match.service)
     return { ...match, modes, geography: classifyServiceSearch(area, point, modes) }
-  }).sort((a, b) => groupOrder.get(a.geography.group) - groupOrder.get(b.geography.group)
+  }).filter(({ modes, geography }) => !mapping || !area || (modes.some((mode) => mode !== 'remote') && geography.coverage !== 'outside'))
+    .sort((a, b) => groupOrder.get(a.geography.group) - groupOrder.get(b.geography.group)
     || b.score - a.score || a.service.id.localeCompare(b.service.id))[0]
-  const modes = best?.modes ?? (catalog ? [] : workServiceModes(area))
-  const matchedService = best && (profileScore === null || best.score > profileScore) ? best.service : null
-  return {
+  if (mapping && area && services.length && !best) return null
+  const modes = best?.modes ?? (catalog && !mapping ? [] : workServiceModes(area))
+  const matchedService = best && (mapping || profileScore === null || best.score > profileScore) ? best.service : null
+  const row = {
     ...(best?.geography ?? classifyServiceSearch(area, point, modes)),
     ...directoryPublicRow(profile, readiness, mode, presenceSnapshot.val(), now),
     ...(matchedService ? { matchedService: { id: matchedService.id, title: matchedService.nome } } : {}),
@@ -72,6 +80,7 @@ async function searchProfile(database, candidate, input, point, now) {
     hasOwnLocation: modes.includes('own_location'),
     score: best?.score ?? profileScore ?? 0,
   }
+  return input.view === 'map' ? professionalMapDiscoveryRow(row, profile, point, modes) : row
 }
 
 export async function searchProfessionalDirectory({ database, uid, input, now = Date.now() }) {
@@ -96,6 +105,7 @@ export async function searchProfessionalDirectory({ database, uid, input, now = 
   }
   return {
     results: results.sort(sortProfessionalSearchResults),
-    cursor: query.view === 'search' && consumed < candidates.length ? candidates[consumed - 1].id : null,
+    cursor: query.view !== 'discover' && consumed < candidates.length ? candidates[consumed - 1].id : null,
+    ...(query.view === 'map' ? { reference: mapDiscoveryReference(point) } : {}),
   }
 }

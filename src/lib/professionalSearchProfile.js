@@ -8,6 +8,7 @@ import { readProfessionalWorkPreferences, professionalCoverageArea, publicWorkAv
 import { workServiceModes } from './professionalAvailability.js'
 import { classifyServiceSearch } from './serviceGeography.js'
 import { scoreProfessionalSearch } from './professionalSearch.js'
+import { professionalMapDiscoveryRow } from './professionalMapDiscovery.js'
 
 function categoriesText(ids) {
   return ids.map((id) => getCategoryById(id)).filter(Boolean).flatMap(({ label, aliases = [] }) => [label, ...aliases])
@@ -106,10 +107,11 @@ export async function hydrateProfessionalSearchHit({ database, hit, query, point
   const currentModes = service || hit.useProfileArea ? workServiceModes(currentArea, service) : []
   const currentCoverage = classifyServiceSearch(currentArea, point, currentModes)
   if (currentCoverage.group !== group || currentCoverage.coverage !== coverage || currentCoverage.remote !== remote) return null
-  return {
+  const row = {
     ...directoryPublicRow(profile, readiness, mode, presence.val(), now),
     coverage, group, remote, hasOwnLocation: hasOwnLocation && currentModes.includes('own_location'), score,
     ...(service && showMatch ? { matchedService: { id: service.id, title: service.nome } } : {}),
     workAvailability: publicWorkAvailability(record, { agendaOpen: profile.agendaAberta ?? profile.profissional?.agendaAberta, acceptsImmediate: immediate.val() }),
   }
+  return query.view === 'map' ? professionalMapDiscoveryRow(row, profile, point, currentModes) : row
 }

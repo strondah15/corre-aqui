@@ -1,21 +1,24 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { CircleMarker, MapContainer, TileLayer, useMap, useMapEvents } from 'react-leaflet'
+import { CircleMarker, MapContainer, useMap, useMapEvents } from 'react-leaflet'
 import { serviceCoordinates } from '@/lib/professionalAvailability'
+import MapBasemap, { MapTileFeedback } from './MapBasemap'
 import './leafletMap.css'
 
-const TILE_URL = 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png'
 const defaultView = [-15.78, -47.93]
 
-function MapSelection({ center, onChange, onConfirm }) {
+function MapSelection({ center, enabled, onChange, onConfirm }) {
   const map = useMap()
+  const { lat, lng } = serviceCoordinates(center) || {}
   useEffect(() => {
-    const location = serviceCoordinates(center)
-    if (location) map.setView([location.lat, location.lng], 13)
-  }, [map, center])
-  useMapEvents({ click: ({ latlng }) => onChange(serviceCoordinates({ lat: latlng.lat, lng: latlng.lng })) })
+    if (lat != null && lng != null) map.setView([lat, lng], 13)
+  }, [map, lat, lng])
+  useMapEvents({ click: ({ latlng }) => {
+    if (enabled) onChange(serviceCoordinates({ lat: latlng.lat, lng: latlng.lng }))
+  } })
   useEffect(() => {
+    if (!enabled) return
     const container = map.getContainer()
     const applyCenter = (event) => {
       if (event.key !== 'Enter' || event.target !== container) return
@@ -26,12 +29,13 @@ function MapSelection({ center, onChange, onConfirm }) {
     }
     container.addEventListener('keydown', applyCenter)
     return () => container.removeEventListener('keydown', applyCenter)
-  }, [map, onConfirm])
+  }, [enabled, map, onConfirm])
   return null
 }
 
-export default function ServicePointMap({ center, onSelect }) {
+export default function ServicePointMap({ center, onSelect, onClose }) {
   const [selected, setSelected] = useState(null)
+  const [tileStatus, setTileStatus] = useState('loading')
   const [cityQuery, setCityQuery] = useState('')
   const [cities, setCities] = useState(null)
   const [viewport, setViewport] = useState(null)
@@ -66,6 +70,7 @@ export default function ServicePointMap({ center, onSelect }) {
   }
 
   const start = serviceCoordinates(center)
+  const readyToSelect = tileStatus === 'ready'
   return <div className="space-y-2">
     <div className="flex gap-2">
       <input aria-label="Município no mapa" value={cityQuery} onChange={(event) => setCityQuery(event.target.value)} maxLength={80} placeholder="Município ou UF"
@@ -80,14 +85,15 @@ export default function ServicePointMap({ center, onSelect }) {
       {cities.map(({ id, label }) => <li key={id}><button type="button" className="min-h-11 w-full text-left text-sm text-blue-900" disabled={pending} onClick={() => findCity(id)}>{label}</button></li>)}
     </ul> : null}
     <p className="text-xs text-slate-600">Toque no mapa para marcar um ponto. Pelo teclado, mova o mapa e pressione Enter para confirmar o centro.</p>
-    <div className="relative isolate overflow-hidden rounded-lg border border-slate-200">
+    <MapTileFeedback status={tileStatus} onBack={onClose} backLabel="Fechar mapa e voltar ao formulário" />
+    <div className="relative isolate overflow-hidden rounded-lg border border-slate-200 bg-slate-100">
       <MapContainer center={start ? [start.lat, start.lng] : defaultView} zoom={start ? 13 : 4} scrollWheelZoom={false} className="h-56 w-full">
-        <TileLayer url={TILE_URL} attribution="&copy; OpenStreetMap contributors &copy; CARTO" />
-        <MapSelection center={viewport || center} onChange={setSelected} onConfirm={onSelect} />
+        <MapBasemap onStatusChange={setTileStatus} />
+        <MapSelection center={viewport || center} enabled={readyToSelect} onChange={setSelected} onConfirm={onSelect} />
         {selected ? <CircleMarker center={[selected.lat, selected.lng]} radius={8} pathOptions={{ color: '#1d4ed8', fillOpacity: 1, fillColor: '#2563eb' }} /> : null}
       </MapContainer>
     </div>
-    <button type="button" onClick={() => selected && onSelect(selected)} disabled={!selected}
+    <button type="button" onClick={() => readyToSelect && selected && onSelect(selected)} disabled={!readyToSelect || !selected}
       className="min-h-11 rounded-full bg-blue-700 px-3 text-sm font-bold text-white disabled:opacity-45">Confirmar ponto</button>
   </div>
 }

@@ -487,7 +487,7 @@ async function run() {
     let mapSmoke = null
     if (smokeMap) {
       const loadedBefore = await evaluate('Boolean(document.querySelector(".leaflet-container"))')
-      await evaluate('document.querySelector(\'button[title="Mapa ao vivo"]\')?.click()')
+      await evaluate('document.querySelector(\'button[title="Pedidos no mapa"]\')?.click()')
       mapSmoke = await until(() => evaluate(`(() => {
         const map = document.querySelector('.leaflet-container');
         if (!map) return null;

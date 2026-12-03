@@ -63,9 +63,9 @@ export default function ServiceLocationPicker({ uid, value, onChange, label = 'L
       <select className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-2 text-sm text-slate-900" disabled={locating}
         value={selectedId}
         onChange={(event) => {
-          if (event.target.value === 'selected-point') return
+          if (auth.currentUser?.uid !== uid || event.target.value === 'selected-point') return
           const address = addresses.find(({ id }) => id === event.target.value)
-          onChange(address?.point ? { label: address.label, source: 'address', request: { addressId: address.id } } : undefined)
+          onChange(address?.point ? { label: address.label, source: 'address', request: { addressId: address.id }, point: address.point } : undefined)
         }}>
         <option value="">Escolha um endereço salvo</option>
         {value?.request.point ? <option value="selected-point">{value.label}</option> : null}
@@ -80,7 +80,7 @@ export default function ServiceLocationPicker({ uid, value, onChange, label = 'L
       <button type="button" onClick={usePosition} disabled={locating} className={link}>{locating ? 'Consultando localização…' : 'Usar posição atual'}</button>
       <button type="button" onClick={() => setMapOpen((open) => !open)} aria-expanded={mapOpen} className={link}>{mapOpen ? 'Fechar mapa' : 'Marcar no mapa'}</button>
     </div>
-    {mapOpen ? <ServicePointMap center={mapCenter} onSelect={(point) => {
+    {mapOpen ? <ServicePointMap center={mapCenter} onClose={() => setMapOpen(false)} onSelect={(point) => {
       if (auth.currentUser?.uid !== uid) return
       onChange({ label: 'Ponto marcado no mapa', source: 'map', request: { point } })
       setMapOpen(false)

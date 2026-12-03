@@ -4,3 +4,16 @@
   background: transparent !important;
   font-family: var(--font-sans);
 }
+
+.route-map-pin {
+  display: grid;
+  place-items: center;
+  border: 2px solid white;
+  border-radius: 50%;
+  color: white;
+  box-shadow: 0 2px 8px #0f172a40;
+  font-weight: 800;
+}
+
+.route-pin--origin { background: #1d4ed8; }
+.route-pin--destination { background: #be123c; }

@@ -6,6 +6,7 @@ import { checkedProfessionalSearchInput, searchProfessionalDirectory } from './p
 import { hydrateProfessionalSearchHit } from './professionalSearchProfile.js'
 import { compareIndexedHits, indexedSearchContext, rankSegmentCandidates, segmentSearchBound } from './professionalSearchIndexEngine.js'
 import { createProfessionalSearchStore, isSearchGeneration } from './professionalSearchIndexStore.js'
+import { mapDiscoveryReference } from './mapDiscovery.js'
 
 const groups = PROFESSIONAL_SEARCH_GROUPS.map(([group]) => group)
 const PAGE_SIZE = 12
@@ -20,7 +21,9 @@ function sign(key, value) {
 }
 
 function scopeOf(key, uid, input, point) {
-  return sign(key, JSON.stringify([uid, input.mode, input.categoryId, input.terms, point?.lat, point?.lng]))
+  const context = [uid, input.mode, input.categoryId, input.terms, point?.lat, point?.lng]
+  if (input.view === 'map') context.push('map')
+  return sign(key, JSON.stringify(context))
 }
 
 function unpackCursor(cursor, now) {
@@ -139,5 +142,6 @@ export async function searchWithProfessionalIndex({
   return {
     results,
     cursor: more ? packCursor(manifest.cursorKey, generation, scope, phase, offset, rank, cursor?.until ?? now + CURSOR_TTL_MS) : null,
+    ...(query.view === 'map' ? { reference: mapDiscoveryReference(point) } : {}),
   }
 }

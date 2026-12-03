@@ -73,6 +73,40 @@ function canonical(id, fields = {}) {
 
 const search = (database, input, uid = 'buyer') => searchProfessionalDirectory({ database, uid, input, now })
 
+test('descoberta no mapa exige endereço próprio e retorna apenas referências públicas regionais', async () => {
+  const cityArea = { modes: ['client_address'], radiusKm: 10, municipalityId: '3304557' }
+  const database = mockDatabase({
+    publicProfiles: {
+      professional: makeProfile('professional'),
+      namedCity: makeProfile('namedCity', { cidade: 'Rio de Janeiro · RJ' }),
+      remote: makeProfile('remote', { cidade: 'Rio de Janeiro · RJ' }),
+      noRegion: makeProfile('noRegion', { local: { lat: -22.9101, lng: -43.2559 } }),
+      distant: makeProfile('distant', { cidade: 'São Paulo · SP' }),
+      incompatible: makeProfile('incompatible', { cidade: 'Rio de Janeiro · RJ' }),
+      closed: makeProfile('closed', { cidade: 'Rio de Janeiro · RJ', agendaAberta: false }),
+    },
+    'enderecos/buyer/own-address': point,
+    'enderecos/outsider/private-address': far,
+    'professionalWorkPreferences/professional': { area: cityArea, base: { lat: -22.91567, lng: -43.25543 } },
+    'professionalWorkPreferences/remote': { area: { modes: ['remote'] }, base: point },
+    'professionalWorkPreferences/incompatible': { area: { modes: ['client_address'], radiusKm: 1 }, base: far },
+    'users/closed/settings/work/acceptNewServices': false,
+    'professionalServices/professional': { active: canonical('active') },
+  })
+  await assert.rejects(search(database, { view: 'map' }), { code: 'professional_search_invalid' })
+  await assert.rejects(search(database, { view: 'map', location: { addressId: 'private-address' } }), { code: 'work_address_required' })
+  const mapped = await search(database, { view: 'map', location: { addressId: 'own-address' } })
+  assert.deepEqual(new Set(mapped.results.map(({ uid }) => uid)), new Set(['professional', 'namedCity']))
+  assert.deepEqual(mapped.reference, { lat: -22.91, lng: -43.25 })
+  const professional = mapped.results.find(({ uid }) => uid === 'professional')
+  assert.equal(professional.mapLocation.label, 'Rio de Janeiro · RJ')
+  assert.equal(professional.matchedService.id, 'active')
+  assert.doesNotMatch(JSON.stringify(professional), /22\.91567|43\.25543|privateAddress|center/)
+  assert.ok(!database.reads.includes('professionalServices/distant'))
+  const regular = await search(database, { location: { point } })
+  assert.ok(!regular.reference && regular.results.every(({ mapLocation }) => !mapLocation))
+})
+
 test('a busca normaliza caixa, acentos, plural, sinônimos e um erro de digitação', () => {
   const testFields = [['João da Silva', 9], ['Instalações elétricas', 8], ['Manutenção de torneiras', 3]]
   for (const term of ['JOAO', 'instalação', 'torneira', 'reparo', 'ELETRCISTA', 'torniera', 'joão reparos']) {

@@ -71,6 +71,7 @@ import { acceptsImmediateWork } from '@/lib/accountPreferences'
 import { canStartWorkNow } from '@/lib/professionalAvailability'
 import { classifyPublicOrderArea, ORDER_AREA_LABELS, ORDER_AREA_PRIORITY, publicOrderPosition } from '@/lib/serviceGeography'
 import { openOrderPageQuery, readOpenOrderPage, useOwnOrderPolicy } from '@/lib/publicOrderFeed'
+import { orderMapLocations } from '@/lib/mapDiscovery'
 import AttendanceEarningsPanel from '@/components/AttendanceEarningsPanel'
 
 import StatusFluxoServico from '@/components/StatusFluxoServico'
@@ -119,6 +120,7 @@ function PublicProfileLoading() {
 }
 
 const MapinhaModal = dynamic(() => import('./MapinhaModal'), { ssr: false })
+const DiscoveryMapData = dynamic(() => import('./DiscoveryMapData'), { ssr: false })
 const LazyClienteHome = dynamic(() => import('@/components/ClienteHome'), { loading: ClientHomeSkeleton })
 const PerfilDrawer = dynamic(() => import('@/components/PerfilDrawer'), { loading: ProfileDrawerSkeleton })
 const ModalIA = dynamic(() => import('./ModalIA'), { loading: CreationModalLoading })
@@ -1303,7 +1305,6 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
   const [clienteCorreBusca, setClienteCorreBusca] = useState('')
   const [clienteCorreCategoria, setClienteCorreCategoria] = useState('')
   const [openCorresLateral, setOpenCorresLateral] = useState(false)
-  const [buscaUsuarioMapa, setBuscaUsuarioMapa] = useState('')
   const [mapItem, setMapItem] = useState(null)
 
   // ✅ menu some quando mapa abre (MapinhaModal ou Ao Vivo)
@@ -1598,7 +1599,6 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
     setOpenIA(false)
     setMapItem(null)
     setOpenMapaAoVivo(false)
-    setBuscaUsuarioMapa('')
 
     if (typeof onBackToMode === 'function') {
       onBackToMode()
@@ -1769,6 +1769,8 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
         finishDirectoryProfile()
         setUsuarioSelecionado(null)
         setDirectoryLocation(null)
+        setMapItem(null)
+        setOpenMapaAoVivo(false)
         setAgendaClienteUser(null)
         setAgendaClienteService(null)
         setOpenPerfil(false)
@@ -2699,7 +2701,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
     )
   }, [availabilityProfilesObj, meuId, ownAvailabilityProfile, registeredUsersObj])
 
-  const { usuariosOnlineLista, usuariosOnlineMapa } = useMemo(() => {
+  const { usuariosOnlineLista } = useMemo(() => {
     const now = availabilityNow
     const publicPresence = Object.fromEntries(
       Object.entries(usersObj || {})
@@ -2718,25 +2720,6 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
   }, [availabilityNow, usersObj, publicProfilesByUid, meuId])
 
   const onlineUsers = usuariosOnlineLista
-
-  const onlineUsersFiltrados = useMemo(() => {
-    const t = buscaUsuarioMapa.trim().toLowerCase()
-    if (!t) return usuariosOnlineMapa
-    return usuariosOnlineMapa.filter((u) => {
-      const nome = String(u?.nome || '').toLowerCase()
-      const cidade = String(u?.cidade || '').toLowerCase()
-      return nome.includes(t) || cidade.includes(t)
-    })
-  }, [buscaUsuarioMapa, usuariosOnlineMapa])
-
-
-  const onlineUsersParaPerfil = useMemo(() => {
-    return (onlineUsers || []).filter((u) => {
-      if (!u) return false
-      const prof = u?.profissional || null
-      return !!(u?.nome || prof?.titulo || prof?.descricao)
-    })
-  }, [onlineUsers])
 
   const meuPublicProfile = useMemo(() => {
     if (!meuId || !ownAvailabilityProfile) return null
@@ -2814,15 +2797,6 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
   const minhasCategoriasProf = useMemo(() => {
     return getPublicCategoryIds(meuPublicProfile || {}, meuUserProfile || {})
   }, [meuPublicProfile, meuUserProfile])
-
-  const minhasConfiguracoesMapa = useMemo(() => {
-    const mapa = meuUserNode?.settings?.mapa || {}
-    return {
-      mostrarOnline: mapa.mostrarOnline === true,
-      aoVivo: mapa.aoVivo === true,
-      limiteOnline: Math.max(5, Math.min(120, Number(mapa.limiteOnline || 30))),
-    }
-  }, [meuUserNode])
 
   const minhasConfiguracoesUi = useMemo(() => {
     const ui = meuUserNode?.settings?.ui || {}
@@ -4025,11 +3999,6 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
     }
     if (id === 'aovivo') {
       setOpenMapaAoVivo(true)
-      showToast({
-        type: 'info',
-        title: 'Mapa ao vivo',
-        message: 'Mostrando pessoas online em tempo real.',
-      })
       return
     }
     if (id === 'inbox') {
@@ -4045,6 +4014,8 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
   }
 
   const publicProfileUid = usuarioSelecionado?.uid || usuarioSelecionado?.id || usuarioSelecionado?.profissionalId || ''
+  const mapViewerUid = auth.currentUser?.uid === meuId ? meuId : ''
+  const mapItemLocations = orderMapLocations(mapItem, mapViewerUid, mapItem?.publicDiscovery !== true)
   const profileFromFavorites = openPerfil && perfilInitialTab === 'favoritos'
   const profileFabCount = Number(problemasVisiveisCount || 0)
   const showGlobalProfileFab =
@@ -4200,7 +4171,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
                     <button
                       type="button"
                       onClick={() => setOpenMapaAoVivo(true)}
-                      title="Mapa ao vivo"
+                      title="Pedidos no mapa"
                       className="grid h-9 w-9 place-items-center rounded-[14px] bg-white/90 text-sm shadow-[0_12px_26px_rgba(15,23,42,0.14)] transition hover:scale-[1.03] min-[390px]:h-10 min-[390px]:w-10 min-[390px]:rounded-[16px] min-[390px]:text-base md:h-14 md:w-14 md:rounded-[22px] md:text-lg"
                     >
                       🗺️
@@ -4532,7 +4503,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
                 })
                 const aceitoPorMim = p?.aceite?.id === meuId
                 const temAceitador = !!p?.aceite?.id
-                const mapOk = !!(p?.local?.lat != null && p?.local?.lng != null)
+                const mapOk = Boolean(orderMapLocations(p, mapViewerUid, !p.publicDiscovery).pedidoLocal)
                 const freshness = getRequestFreshness(p, pedidosFreshnessNow)
 
                 const b = boostInfo(p)
@@ -4993,77 +4964,47 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
         ) : null}
 
         {/* MAPA DO PEDIDO */}
-        {mapItem && (
+        {mapItem && mapItemLocations.pedidoLocal && (
           <MapinhaModal
             open={!!mapItem}
             onClose={() => setMapItem(null)}
-            pedidoLocal={mapItem?.local || null}
-            aceiteLocal={mapItem?.aceite?.local || null}
+            {...mapItemLocations}
             titulo={mapItem.titulo || 'Corre aqui'}
             infoExtra={{
               status: mapItem.status || 'aberto',
               criador: mapItem?.criador?.nome || 'Anônimo',
               aceitador: mapItem?.aceite?.nome || null,
             }}
-            onlineUsers={onlineUsersParaPerfil}
-            limitOnlineMarkers={minhasConfiguracoesMapa.limiteOnline}
             myUid={meuId}
-            mapSettings={minhasConfiguracoesMapa}
-            onClickUser={setUsuarioSelecionado}
           />
         )}
 
-        {/* MAPA AO VIVO */}
-        {openMapaAoVivo && (
-          <>
-            <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[100000] w-[min(92vw,520px)] px-3">
-              <div className="rounded-3xl bg-white border border-slate-200 shadow-[0_18px_60px_rgba(15,23,42,0.16)] p-2">
-                <div className="flex items-center gap-2">
-                  <div className="w-10 h-10 rounded-2xl bg-blue-50 border border-blue-100 flex items-center justify-center text-lg">
-                    🔎
-                  </div>
-
-                  <input
-                    value={buscaUsuarioMapa}
-                    onChange={(e) => setBuscaUsuarioMapa(e.target.value)}
-                    placeholder="Buscar usuário online por nome ou cidade"
-                    className="min-w-0 flex-1 px-2 py-2 bg-transparent text-slate-900 placeholder:text-slate-600 outline-none text-sm font-semibold"
-                  />
-
-                  {buscaUsuarioMapa ? (
-                    <button
-                      type="button"
-                      onClick={() => setBuscaUsuarioMapa('')}
-                      className="w-9 h-9 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold"
-                      title="Limpar busca"
-                    >
-                      ✕
-                    </button>
-                  ) : null}
-                </div>
-              </div>
-            </div>
-
-            <MapinhaModal
-              open={openMapaAoVivo}
-              onClose={() => {
-                setOpenMapaAoVivo(false)
-                setBuscaUsuarioMapa('')
-              }}
-              pedidoLocal={null}
-              aceiteLocal={null}
-              titulo="Mapa ao vivo"
-              infoExtra={{
-                status: 'online',
-                criador: meuNome || 'Anônimo',
-                aceitador: null,
-              }}
-              onlineUsers={onlineUsersFiltrados}
-              limitOnlineMarkers={minhasConfiguracoesMapa.limiteOnline}
-              myUid={meuId}
-              mapSettings={minhasConfiguracoesMapa}
-            />
-          </>
+        {openMapaAoVivo && meuId && auth.currentUser?.uid === meuId && (
+          <DiscoveryMapData
+            key={meuId + ':' + modoApp}
+            uid={meuId}
+            kind={modoApp === 'cliente' ? 'professionals' : 'orders'}
+            orders={modoApp === 'corre' ? corres : undefined}
+            orderCursor={olderOrdersCursor}
+            orderPolicy={currentWorkPolicy}
+            ordersLoading={loadingPedidos}
+            ordersError={erroPedidos}
+            includeOrder={(pedido, category) => !getPedidoListExclusionReason({
+              pedido, filtro: 'abertos', meuId, isProfissional,
+              categoriaFiltro: category || 'todas', buscaTerm: '', now: pedidosFreshnessNow,
+            })}
+            onClose={() => setOpenMapaAoVivo(false)}
+            onOpenProfessional={(profile, location) => {
+              setOpenMapaAoVivo(false)
+              abrirPerfilCliente(profile, location, {
+                directoryReturn: { resume: () => setOpenMapaAoVivo(true), release: () => {} },
+              })
+            }}
+            onOpenOrder={(order) => {
+              setOpenMapaAoVivo(false)
+              abrirFichaPedido(order)
+            }}
+          />
         )}
         {/* EDITAR */}
         {editItem && (
@@ -5361,7 +5302,8 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
                   onAbrirChat={abrirChatFocado}
                   onPreloadChat={preloadChatFocado}
                   onVerMapa={(pedido) => {
-                    setMapItem(pedido)
+                    if (orderMapLocations(pedido, mapViewerUid, !pedido.publicDiscovery).pedidoLocal) setMapItem(pedido)
+                    else showToast({ type: 'info', title: 'Localização indisponível', message: 'O pedido ainda não tem um ponto para exibir.' })
                   }}
                   onConfirmarServicoFeito={abrirChatFocado}
                   onProblemaServico={abrirProblema}
