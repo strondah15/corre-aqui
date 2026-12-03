@@ -17,6 +17,20 @@ test('as rotas autenticadas usam a mesma fronteira no layout e as públicas cont
   assert.match(gate, /auth\.currentUser === user/)
 })
 
+test('a rota Cliente carrega o painel junto com a entrada e mantém a importação sob demanda nas outras rotas', async () => {
+  const [cliente, corre, mapa] = await Promise.all([
+    readFile(new URL('../src/app/cliente/page.jsx', import.meta.url), 'utf8'),
+    readFile(new URL('../src/app/corre/page.jsx', import.meta.url), 'utf8'),
+    readFile(new URL('../src/components/Mapadinamico.jsx', import.meta.url), 'utf8'),
+  ])
+  assert.match(cliente, /import ClienteHome from '@\/components\/ClienteHome'/)
+  assert.match(cliente, /clientHome=\{ClienteHome\}/)
+  assert.doesNotMatch(corre, /ClienteHome|clientHome=/)
+  assert.match(mapa, /dynamic\(\(\) => import\('@\/components\/ClienteHome'\)/)
+  assert.match(mapa, /clientHome: ClientHome = LazyClienteHome/)
+  assert.match(mapa, /<ClientHome\s/)
+})
+
 test('voltar restaura a entrada original do chat somente quando a origem é verificável', () => {
   const location = { origin: 'https://staging.example' }
   const previous = (url) => ({ canGoBack: true, currentEntry: { index: 3 }, entries: () => [{ index: 2, url }] })

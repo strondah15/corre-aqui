@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { CircleMarker, MapContainer, TileLayer, useMap, useMapEvents } from 'react-leaflet'
 import { serviceCoordinates } from '@/lib/professionalAvailability'
+import './leafletMap.css'
 
 const TILE_URL = 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png'
 const defaultView = [-15.78, -47.93]

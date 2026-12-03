@@ -27,4 +27,15 @@ assert.match(loginGateSource, /shouldFinishAuthStartup/)
 assert.match(loginGateSource, /const currentUser = auth\.currentUser[\s\S]*void aplicarUsuario\(currentUser\)/)
 assert.match(loginGateSource, /window\.clearTimeout\(startupTimer\)/)
 
+for (const pathname of ['/cliente', '/corre', '/corre/', '/chat/example']) {
+  assert.equal(helper.skipsStartupSplash(pathname), true, pathname)
+}
+for (const pathname of ['/', '/login', '/corre/inbox', '/mapa']) {
+  assert.equal(helper.skipsStartupSplash(pathname), false, pathname)
+}
+assert.match(loginGateSource, /const uid = user && auth\.currentUser === user \? user\.uid : ''/)
+assert.match(loginGateSource, /if \(aguardandoEntrada\)[\s\S]*if \(!uid\)[\s\S]*<SessionViewProvider key=\{uid\}>/)
+assert.match(loginGateSource, /if \(\(firebaseUser \|\| null\) !== auth\.currentUser\) return/)
+assert.doesNotMatch(loginGateSource, /await aplicarUsuario/)
+
 console.log('Auth startup: promessa tardia preservada, watchdog global e liberação fail-safe OK')

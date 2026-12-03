@@ -61,6 +61,7 @@ for (const editableField of ['nome', 'fotoURL', 'photoURL', 'avatarEmoji']) {
 }
 
 assert.match(loginGateSource, /buildBasicUserSyncPayload\(basePayload\)/)
+assert.doesNotMatch(loginGateSource, /basePayload\.modoAtual/, 'sync concorrente não reverte o modo selecionado')
 assert.match(loginGateSource, /update\(userRef, safeUserPayload\)/)
 assert.doesNotMatch(loginGateSource, /userPathPatch/)
 assert.doesNotMatch(loginGateSource, /update\(ref\(database\),\s*safeUserPayload\)/)

@@ -13,6 +13,8 @@ const targetOrigin = new URL(process.argv[2] ?? 'http://127.0.0.1:3310')
 const cycles = Number(process.argv[3] ?? 50)
 const enduranceMinutes = Number(process.argv[4] ?? 0)
 const useFixture = process.env.CORRE_PERF_LOCAL_FIXTURE === '1'
+const traceStartup = useFixture && process.env.CORRE_PERF_TRACE_STARTUP === '1'
+const smokeMap = traceStartup && process.env.CORRE_PERF_SMOKE_MAP === '1'
 assert.match(targetOrigin.origin, /^http:\/\/127\.0\.0\.[12]:\d+$/)
 assert.equal(targetOrigin.href, `${targetOrigin.origin}/`)
 assert.ok(Number.isInteger(cycles) && cycles >= 1 && cycles <= 200)
@@ -155,14 +157,24 @@ async function run() {
       const label = symbol ? `${type} ${symbol}` : type
       exceptionTypes.set(label, (exceptionTypes.get(label) ?? 0) + 1)
     })
-    cdp.on('Network.requestWillBeSent', ({ requestId, request, type, timestamp }) => {
-      if (request.url.startsWith(`${origin.origin}/`)) {
-        network.set(requestId, { type, size: 0, start: timestamp, pathname: new URL(request.url).pathname })
+    cdp.on('Network.requestWillBeSent', ({ requestId, request, type, timestamp, initiator }) => {
+      const local = request.url.startsWith(`${origin.origin}/`)
+      const authLookup = traceStartup && request.url.startsWith('https://identitytoolkit.googleapis.com/v1/accounts:lookup?')
+      if (local || authLookup) {
+        const url = new URL(request.url)
+        const source = url.pathname === '/_next/image' && url.searchParams.get('url')?.startsWith('/')
+          ? url.searchParams.get('url').split('?')[0] : null
+        network.set(requestId, { type, size: 0, start: timestamp, pathname: url.pathname, source,
+          method: request.method, initiator: initiator?.type, local })
       }
-      else if (request.url.startsWith('http')) faults.externalAttempts++
+      if (!local && request.url.startsWith('http')) faults.externalAttempts++
     })
-    cdp.on('Network.responseReceived', ({ requestId, response }) => {
-      if (!network.has(requestId)) return
+    cdp.on('Network.responseReceived', ({ requestId, response, timestamp }) => {
+      const row = network.get(requestId)
+      if (!row) return
+      row.status = response.status
+      row.headersReceived = timestamp
+      if (!row.local) return
       if (response.status >= 500) faults.localHttp5xx++
       else if (response.status >= 400) faults.localHttp4xx++
       if (response.status >= 400) {
@@ -173,9 +185,12 @@ async function run() {
         }
       }
     })
-    cdp.on('Network.loadingFinished', ({ requestId, encodedDataLength }) => {
+    cdp.on('Network.loadingFinished', ({ requestId, encodedDataLength, timestamp }) => {
       const row = network.get(requestId)
-      if (row) row.size = encodedDataLength
+      if (row) {
+        row.size = encodedDataLength
+        row.finished = timestamp
+      }
     })
 
     await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] })
@@ -197,10 +212,11 @@ async function run() {
       cdp.send(action, local ? { requestId } : { requestId, errorReason: 'BlockedByClient' }).catch(() => {})
     })
 
-    if (useFixture) await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: browserFixtureSource(origin.origin) })
+    if (useFixture) await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: browserFixtureSource(origin.origin, { trace: traceStartup }) })
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `
       globalThis.__correPerf = {
         documentId: Math.random().toString(36), lcpMs: 0, cls: 0, longTasks: 0, longTaskMs: 0, interactions: [],
+        lcpCandidates: [], startup: {}, longTaskTrace: [],
         shiftWindow: { total: 0, start: 0, last: 0 },
       }
       const perf = globalThis.__correPerf
@@ -208,7 +224,21 @@ async function run() {
         if (!PerformanceObserver.supportedEntryTypes.includes(type)) return
         new PerformanceObserver((entries) => entries.getEntries().forEach(callback)).observe({ type, buffered: true, ...options })
       }
-      observe('largest-contentful-paint', (entry) => { perf.lcpMs = entry.startTime })
+      observe('largest-contentful-paint', (entry) => {
+        perf.lcpMs = entry.startTime
+        if (!${traceStartup}) return
+        const element = entry.element
+        const url = entry.url ? new URL(entry.url, location.origin) : null
+        perf.lcpCandidates.push({
+          atMs: entry.startTime, renderMs: entry.renderTime, loadMs: entry.loadTime, area: entry.size,
+          tag: element?.localName || null, id: element?.id || null,
+          classList: element ? [...element.classList].slice(0, 12) : [],
+          text: !url && element ? element.textContent.trim().slice(0, 100) : null,
+          font: element ? getComputedStyle(element).fontFamily : null,
+          image: url?.pathname || null,
+          source: url?.pathname === '/_next/image' ? url.searchParams.get('url')?.split('?')[0] : null,
+        })
+      })
       observe('layout-shift', (entry) => {
         if (entry.hadRecentInput) return
         const window = perf.shiftWindow
@@ -220,10 +250,41 @@ async function run() {
         window.total += entry.value
         perf.cls = Math.max(perf.cls, window.total)
       })
-      observe('longtask', (entry) => { perf.longTasks++; perf.longTaskMs += entry.duration })
+      observe('longtask', (entry) => {
+        perf.longTasks++
+        perf.longTaskMs += entry.duration
+        if (${traceStartup} && perf.longTaskTrace.length < 35) {
+          perf.longTaskTrace.push({ startMs: entry.startTime, durationMs: entry.duration })
+        }
+      })
       observe('event', (entry) => {
         if (entry.interactionId && perf.interactions.length < 200) perf.interactions.push(entry.duration)
       }, { durationThreshold: 16 })
+      if (${traceStartup}) {
+        const cliente = location.pathname === '/cliente'
+        const control = cliente ? '#profissionais-corres' : '[data-tutorial="categorias"] button'
+        const data = cliente ? '#profissionais-corres [role="status"]' : '[data-tutorial="lista-pedidos"]'
+        let frame = null
+        const mark = () => {
+          frame = null
+          const now = performance.now()
+          if (document.querySelector('main[aria-busy="true"], [data-install-banner-block="auth-transition"]')) {
+            perf.startup.gateVisibleMs ??= now
+          }
+          if (document.querySelector(control)) perf.startup.surfaceRenderedMs ??= now
+          const element = document.querySelector(data)
+          if (element && (cliente
+            ? element.textContent.includes('Nenhum profissional encontrado')
+            : element.textContent.includes('Nenhum trabalho para mostrar agora'))) {
+            perf.startup.essentialEmptyRenderedMs ??= now
+            observer.disconnect()
+          }
+        }
+        const observer = new MutationObserver(() => {
+          if (frame === null) frame = requestAnimationFrame(mark)
+        })
+        observer.observe(document, { childList: true, subtree: true, characterData: true })
+      }
     ` })
 
     const evaluate = async (expression, awaitPromise = false) => {
@@ -241,6 +302,61 @@ async function run() {
       const wanted = ['JSHeapUsedSize', 'Nodes', 'JSEventListeners', 'Documents', 'Frames']
       return Object.fromEntries(metrics.filter((entry) => wanted.includes(entry.name)).map(({ name, value }) => [name, value]))
     }
+    async function testFixtureTap(page) {
+      const tutorialDismissed = await evaluate(`(() => {
+        const intro = document.querySelector('[aria-modal="true"][aria-label="Assistente Corre Aqui"]');
+        const later = [...(intro?.querySelectorAll('button') || [])].find((button) => button.textContent.trim() === 'Agora nao');
+        if (!later) return false;
+        later.click();
+        return true;
+      })()`)
+      if (tutorialDismissed) {
+        await until(() => evaluate('!document.querySelector(\'[aria-modal="true"][aria-label="Assistente Corre Aqui"]\')'), 'encerrar introdução do assistente')
+        await afterPaint()
+      }
+      const target = await evaluate(`(() => {
+        const cliente = ${page === '/cliente'};
+        const targets = [...document.querySelectorAll(cliente
+          ? 'input[aria-label="Buscar profissionais e serviços"]'
+          : '[data-tutorial="categorias"] button:not([title="Todos"])')];
+        let obscuredBy = null;
+        for (const element of targets.filter((item) => item.offsetWidth > 0 && !item.disabled)) {
+          element.scrollIntoView({ block: 'center', inline: 'nearest' });
+          const rect = element.getBoundingClientRect();
+          const x = Math.round(rect.x + rect.width / 2), y = Math.round(rect.y + rect.height / 2);
+          const hit = document.elementFromPoint(x, y);
+          if (!element.contains(hit)) {
+            if (hit) obscuredBy ??= {
+              tag: hit.localName,
+              ariaModal: Boolean(hit.closest('[aria-modal="true"]')),
+              classes: [...hit.classList].slice(0, 6),
+            };
+            continue;
+          }
+          const perf = window.__correPerf;
+          const before = element.querySelector('span')?.className;
+          element.addEventListener('pointerdown', (event) => {
+            perf.tapInputMs = event.timeStamp;
+            const verify = () => {
+              const changed = cliente ? document.activeElement === element : before !== element.querySelector('span')?.className;
+              if (changed) perf.tapPaintMs = performance.now() - perf.tapInputMs;
+              else if (performance.now() - perf.tapInputMs < 5000) requestAnimationFrame(verify);
+            };
+            requestAnimationFrame(verify);
+          }, { once: true });
+          return { point: { x, y } };
+        }
+        return { point: null, obscuredBy };
+      })()`)
+      if (!target.point) return { tapToNextFrameMs: null, tapFailure: target.obscuredBy ?? 'target-unavailable', tutorialDismissed }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [target.point] })
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      const response = await until(() => evaluate('globalThis.__correPerf.tapPaintMs'), `resposta ao toque ${page}`, 5_000)
+        .then(round).catch(() => null)
+      return response === null
+        ? { tapToNextFrameMs: null, tapFailure: await evaluate('Number.isFinite(globalThis.__correPerf.tapInputMs) ? "no-ui-change" : "no-pointer-event"'), tutorialDismissed }
+        : { tapToNextFrameMs: response, tutorialDismissed }
+    }
     async function cold(page, selector) {
       network.clear()
       await navigate(page)
@@ -251,26 +367,55 @@ async function run() {
       await afterPaint()
       await delay(1_250)
       const data = await currentPerf()
+      const firebaseFixture = useFixture ? await evaluate('globalThis.__correFixture') : null
       const rows = [...network.values()]
       const initialRequest = rows[0]?.start ?? 0
-      const largest = (type) => rows.filter((row) => row.type === type).sort((a, b) => b.size - a.size).slice(0, 4)
+      const localRows = rows.filter((row) => row.local)
+      const largest = (type) => localRows.filter((row) => row.type === type).sort((a, b) => b.size - a.size).slice(0, 4)
         .map(({ pathname, size, start }) => ({ pathname, bytes: size, startMs: round((start - initialRequest) * 1_000) }))
+      const startupTrace = traceStartup ? {
+        milestones: data.startup, lcpCandidates: data.lcpCandidates, longTasks: data.longTaskTrace,
+        bodyFont: await evaluate('getComputedStyle(document.body).fontFamily'),
+        timeline: rows.filter(({ pathname, type, size }) => ['Document', 'Font', 'Stylesheet', 'Image'].includes(type)
+          || pathname.startsWith('/api/') || pathname === '/v1/accounts:lookup'
+          || (type === 'Script' && size >= 7000)).slice(0, 45)
+          .map(({ pathname, source, type, start, headersReceived, finished, status, size, initiator, method }) => ({
+            pathname, source, type, method, initiator, status, bytes: size,
+            startMs: round((start - initialRequest) * 1_000),
+            headersMs: headersReceived ? round((headersReceived - initialRequest) * 1_000) : null,
+            endMs: finished ? round((finished - initialRequest) * 1_000) : null,
+          })),
+        ...await testFixtureTap(page),
+      } : null
       return {
         path: page, lcpMs: data.lcpMs ? round(data.lcpMs) : null, cls: round(data.cls), longTasks: data.longTasks,
         fcpMs: await evaluate('performance.getEntriesByName("first-contentful-paint")[0]?.startTime ?? null'),
-        longTaskMs: round(data.longTaskMs), networkRequests: rows.length,
-        receivedBytes: rows.reduce((sum, row) => sum + row.size, 0),
-        javascriptBytes: rows.filter(({ type }) => type === 'Script').reduce((sum, { size }) => sum + size, 0),
-        imageBytes: rows.filter(({ type }) => type === 'Image').reduce((sum, { size }) => sum + size, 0),
+        longTaskMs: round(data.longTaskMs), networkRequests: localRows.length,
+        receivedBytes: localRows.reduce((sum, row) => sum + row.size, 0),
+        javascriptBytes: localRows.filter(({ type }) => type === 'Script').reduce((sum, { size }) => sum + size, 0),
+        imageBytes: localRows.filter(({ type }) => type === 'Image').reduce((sum, { size }) => sum + size, 0),
         largestImages: largest('Image'),
         largestScripts: largest('Script'),
-        ...(useFixture ? { firebaseFixture: await evaluate('globalThis.__correFixture') } : {}),
+        ...(startupTrace ? { startupTrace } : {}),
+        ...(useFixture ? { firebaseFixture } : {}),
       }
     }
 
     const coldPages = useFixture
       ? [await cold('/cliente', '#profissionais-corres'), await cold('/corre', 'button[aria-label="Trocar modo"]')]
       : [await cold('/'), await cold('/login')]
+    let mapSmoke = null
+    if (smokeMap) {
+      const loadedBefore = await evaluate('Boolean(document.querySelector(".leaflet-container"))')
+      await evaluate('document.querySelector(\'button[title="Mapa ao vivo"]\')?.click()')
+      mapSmoke = await until(() => evaluate(`(() => {
+        const map = document.querySelector('.leaflet-container');
+        if (!map) return null;
+        const { backgroundColor, fontFamily } = getComputedStyle(map);
+        return { loadedBefore: ${loadedBefore}, backgroundColor, fontFamily };
+      })()`), 'renderizar mapa sob demanda com usuário sintético', 10_000)
+        .catch(() => ({ loadedBefore, failed: true }))
+    }
     // Warm stress exercise separates navigation cost from repeated slow-network downloads.
     await cdp.send('Network.emulateNetworkConditions', fast)
     await cdp.send('Network.setCacheDisabled', { cacheDisabled: false })
@@ -347,7 +492,7 @@ async function run() {
       build: process.env.CORRE_PERF_BUILD_ID || 'not-specified', chrome: (await browser.send('Browser.getVersion')).product,
       viewport: '390x844', cpuThrottle: 4, coldNetwork: '150 ms RTT, 1.6 Mbps download, 750 kbps upload',
       environment: useFixture ? 'firebase-wire-fixture' : 'public-pages',
-      coldPages,
+      coldPages, ...(mapSmoke ? { mapSmoke } : {}),
       warmNavigation: useFixture ? null : { steps: navigationMs.length, durationMs: stressDuration, enduranceMinutes, receivedBytes: stressBytes,
         documentChanges, p50Ms: p(navigationMs, .5), p95Ms: p(navigationMs, .95),
         sameDocumentInteractionSamples: interactionMs.length, sampleP95Ms: interactionMs.length ? p(interactionMs, .95) : null },

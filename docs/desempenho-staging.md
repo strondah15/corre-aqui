@@ -46,6 +46,35 @@ Comparamos o commit `5761d89` com o candidato usando o mesmo viewport de 390 × 
 
 Os listeners do DOM são medidos pelo Chrome. A fixture autenticada contou separadamente oito assinaturas lógicas do Firebase em Cliente e nove no Corre em ambas as versões, com duas leituras explícitas por abertura direta. Ela substitui o transporte do Firebase em loopback. Os endpoints que precisam verificar uma credencial real responderam com erro de autenticação ou configuração, como previsto no ensaio. A fixture confirmou a renderização de Cliente e Corre e a correção da exceção de notificações. Nas entradas diretas, a transferência caiu de 3,35 MB para 974 KB em Cliente e de 3,24 MB para 862 KB em Corre. O LCP ficou em 8,06 s e 7,94 s, ante 7,19 s e 7,28 s na referência. Antecipar o mapa reduziu o LCP da primeira tentativa de otimização, que tinha sido de 9,00 s e 8,21 s. O início autenticado continua prioritário para investigação no Android. Os números do Chrome descrevem cenários locais com dados fictícios e janela de medição controlada.
 
+## Segunda etapa do carregamento autenticado
+
+O LCP nas duas rotas é a imagem de fundo `/cliente-home-map-bg-v3.webp` na área principal do painel. Mantivemos o mesmo elemento, arquivo e tamanho renderizado.
+
+Na referência, o navegador só iniciou a consulta `accounts:lookup` depois de baixar e avaliar o JavaScript inicial. A confirmação de sessão ainda aguardava a leitura do perfil e uma gravação de presença redundante para liberar o painel. Em Cliente, o código de `ClienteHome` começava a baixar depois dessa espera. O Leaflet já era carregado sob demanda, mas seu CSS chegava junto dos estilos globais.
+
+- A confirmação do usuário pelo SDK agora libera o painel sem esperar a sincronização do perfil. A sincronização verifica a identidade atual, e a seleção de modo continua sendo a autoridade sobre o modo escolhido. A publicação de presença permanece no ciclo autenticado, com a atualização específica do painel quando aplicável.
+- As entradas diretas em `/cliente` e `/corre` mostram o estado de restauração da sessão enquanto aguardam o SDK. A vinheta inicial continua na raiz. A imagem do painel começa a baixar em paralelo com os demais recursos.
+- O código de `ClienteHome` chega com a rota direta de Cliente. Os outros pontos de entrada mantêm o carregamento sob demanda. Os mapas baixam seu CSS ao abrir, com as mesmas regras de estilo. As fontes Geist sem uso saíram da folha inicial.
+
+O ensaio usa Chrome com viewport de 390 × 844, CPU 4×, RTT de 150 ms, download de 1,6 Mbps e upload de 750 kbps. O transporte Firebase recebe dados fictícios via loopback e o navegador bloqueia o tráfego externo. A chamada de autenticação medida tem resposta sintética. O teste indica quando a consulta começou e não mede latência do Firebase real. As APIs que exigem credenciais reais falham como esperado nesse cenário.
+
+| Medição a frio | Cliente antes | Cliente depois | Corre antes | Corre depois |
+| --- | ---: | ---: | ---: | ---: |
+| LCP publicado na primeira etapa | 8,06 s | 5,13 s | 7,94 s | 4,86 s |
+| LCP no trace instrumentado | 8,41 s | 5,13 s | 7,77 s | 4,86 s |
+| Painel renderizado | 7,80 s | 4,60 s | 6,76 s | 4,66 s |
+| Resultado da lista essencial exibido | 8,50 s | 5,80 s | 7,86 s | 4,98 s |
+| Toque até foco da busca ou seleção da categoria | 172 ms | 269 ms | 131 ms | 119 ms |
+| Tempo em tarefas longas na janela do ensaio | 2,42 s | 2,23 s | 1,05 s | 0,98 s |
+| Transferência HTTP | 972.713 B | 800.255 B | 860.573 B | 686.176 B |
+| Leituras, assinaturas e escritas na fixture RTDB | 2 / 8 / 10 | 2 / 8 / 9 | 2 / 9 / 13 | 2 / 9 / 12 |
+
+O trace instrumentado repetiu o commit de referência `4db7935` com o mesmo perfil de rede e CPU. O LCP e a duração das tarefas longas variaram entre execuções. Em uma segunda medição do build final, o LCP ficou em 5,07 s e 4,87 s. O início de `accounts:lookup` passou de aproximadamente 5,0 s para 3,8 s em Cliente e de 4,1 s para 3,5 s em Corre. A meta de 2,5 s segue em aberto.
+
+A lista essencial exibiu o resultado vazio da fixture. O teste de toque fechou a introdução do Assistente quando ela estava à frente do controle. A busca de Cliente respondeu ao toque, com tempo maior nessa amostra. O JavaScript inicial ainda soma cerca de 446 kB em Cliente e 428 kB em Corre. As tarefas de inicialização e a hidratação continuam relevantes para o tempo restante. O ensaio confirmou que o Leaflet só monta ao abrir o mapa e preserva o estilo da área.
+
+Para repetir o trace local, usar `CORRE_PERF_LOCAL_FIXTURE=1` e `CORRE_PERF_TRACE_STARTUP=1` com o benchmark e um build de produção configurado para a fixture offline. `CORRE_PERF_SMOKE_MAP=1` inclui a abertura do mapa após a medição. Rodar uma versão por vez, com o build concluído, para evitar disputa da CPU. Os toques medem exemplos de controles em laboratório. O INP de campo exige medições no dispositivo durante o uso real. [Atribuição do LCP](https://web.dev/articles/optimize-lcp)
+
 ## Validação reproduzível
 
 ```powershell

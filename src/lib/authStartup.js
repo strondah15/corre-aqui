@@ -13,3 +13,8 @@ export function usesAppLoginGate(pathname) {
   return ['/', '/cliente', '/corre', '/corre/agenda', '/corre/inbox', '/corre/seguranca', '/criar-pedido', '/mapa'].includes(path)
     || /^\/(?:chat|pedido)\/[^/]+$/.test(path)
 }
+
+export function skipsStartupSplash(pathname) {
+  const path = String(pathname || '').replace(/\/+$/, '')
+  return path === '/cliente' || path === '/corre' || path.startsWith('/chat/')
+}

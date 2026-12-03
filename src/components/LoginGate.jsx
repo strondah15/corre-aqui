@@ -15,6 +15,7 @@ import {
 import {
   AUTH_STARTUP_TIMEOUT_MS,
   shouldFinishAuthStartup,
+  skipsStartupSplash,
   usesAppLoginGate,
 } from '@/lib/authStartup'
 
@@ -22,7 +23,7 @@ import LogoCorreAqui from '@/components/LogoCorreAqui'
 import SplashScreen from '@/components/SplashScreen'
 import { SessionViewProvider } from '@/components/SessionViewContext'
 import { perfilMinimoCompleto } from '@/lib/perfilCadastro'
-import { getUserOnlinePreference, startPresence, updateOwnPresence } from '@/lib/presence'
+import { startPresence } from '@/lib/presence'
 import { buildBasicUserSyncPayload } from '@/lib/userProfileSync'
 
 let vinhetaJaRodouNoRuntime = false
@@ -33,8 +34,6 @@ const SPLASH_MIN_DURATION_MS = 2400
 const SPLASH_REDUCED_MOTION_DURATION_MS = 1450
 const DEBUG_AUTH =
   process.env.NODE_ENV !== 'production' || process.env.NEXT_PUBLIC_DEBUG_AUTH === 'true'
-const DEBUG_PRESENCE =
-  process.env.NODE_ENV !== 'production' || process.env.NEXT_PUBLIC_DEBUG_PRESENCE === 'true'
 
 function esperar(ms, valor = null) {
   return new Promise((resolve) => {
@@ -83,23 +82,11 @@ function debugAuth(evento, dados = {}) {
   console.log(`[CorreAqui Auth] ${evento}`, dados)
 }
 
-function debugPresence(message, data = {}) {
-  if (!DEBUG_PRESENCE) return
-  console.log(`[PRESENCE] ${message}`, data)
-}
-
 async function salvarUsuarioBasico(user) {
   if (!user?.uid) return {}
   const sessionIsCurrent = () => auth.currentUser === user
 
   try {
-    debugPresence('uid atual', user.uid)
-    let modoAtual = ''
-    try {
-      const modoSalvo = String(localStorage.getItem('modoApp') || '').toLowerCase()
-      modoAtual = modoSalvo === 'cliente' || modoSalvo === 'corre' ? modoSalvo : ''
-    } catch {}
-
     const userRef = ref(database, `users/${user.uid}`)
     const snap = await Promise.race([get(userRef), esperar(USER_READ_TIMEOUT_MS)])
     if (!sessionIsCurrent()) return {}
@@ -133,7 +120,6 @@ async function salvarUsuarioBasico(user) {
       updatedAt: serverTimestamp(),
     }
 
-    if (modoAtual) basePayload.modoAtual = modoAtual
     if (leituraConfirmada && !atual.criadoEm) basePayload.criadoEm = serverTimestamp()
     if (!atual.nome && nomeAuth) basePayload.nome = nomeAuth
 
@@ -144,38 +130,6 @@ async function salvarUsuarioBasico(user) {
 
     const safeUserPayload = buildBasicUserSyncPayload(basePayload)
 
-    const agoraPresence = Date.now()
-    const onlinePreference = getUserOnlinePreference()
-    const presencePayload = {
-      uid: user.uid,
-      id: user.uid,
-      online: onlinePreference,
-      disponivel: onlinePreference,
-      lastSeen: agoraPresence,
-      updatedAt: agoraPresence,
-      modoAtual: modoAtual || undefined,
-      local: null,
-      latitude: null,
-      longitude: null,
-    }
-    const presencePatch = Object.fromEntries(
-      Object.entries(presencePayload).filter(([, value]) => value !== undefined)
-    )
-
-    debugPresence(`salvando online true em presence/${user.uid}`, {
-      origem: 'LoginGate/salvarUsuarioBasico',
-      path: `presence/${user.uid}`,
-    })
-    const salvarPresencePromise = updateOwnPresence(database, user.uid, presencePatch)
-      .then((written) => {
-        if (written) debugPresence('salvou online com sucesso', { uid: user.uid, origem: 'LoginGate/salvarUsuarioBasico' })
-      })
-      .catch((error) => {
-        console.error('[PRESENCE] erro ao salvar presença', error)
-        throw error
-      })
-    await Promise.race([salvarPresencePromise, esperar(3500)]).catch(() => {})
-    if (!sessionIsCurrent()) return {}
     Promise.race([update(userRef, safeUserPayload), esperar(1800)]).catch((error) => {
       if (sessionIsCurrent()) console.error('[AUTH_PROFILE_SYNC]', { operation: 'update_user', uid: user.uid, error: { code: error?.code || null } })
     })
@@ -220,11 +174,11 @@ export default function AppLoginGate({ children }) {
 }
 
 function LoginGate({ pathname, children }) {
-  const pularVinheta = String(pathname || '').startsWith('/chat/')
+  const pularVinheta = skipsStartupSplash(pathname)
   const authResolvidoRef = useRef(false)
   const redirectResolvidoRef = useRef(false)
   const authTimedOutRef = useRef(false)
-  const syncUsuarioRef = useRef({ uid: '', promise: null })
+  const syncUsuarioRef = useRef(null)
   const authenticatedUidRef = useRef('')
   const [user, setUser] = useState(null)
   const [cadastroCompleto, setCadastroCompleto] = useState(false)
@@ -311,12 +265,14 @@ function LoginGate({ pathname, children }) {
     if (!firebaseUser?.uid) {
       debugAuth('aplicarUsuario:null', { motivo: 'onAuthStateChanged sem user' })
       authenticatedUidRef.current = ''
-      syncUsuarioRef.current = { uid: '', promise: null }
+      syncUsuarioRef.current = null
       setUser(null)
       setCadastroCompleto(false)
       setChecandoPerfil(false)
       return
     }
+    if (syncUsuarioRef.current === firebaseUser) return
+    syncUsuarioRef.current = firebaseUser
 
     debugAuth('aplicarUsuario:user', {
       uid: firebaseUser.uid,
@@ -341,14 +297,7 @@ function LoginGate({ pathname, children }) {
 
     const localCompleto = perfilCompletoLocal(firebaseUser.uid)
 
-    if (syncUsuarioRef.current.uid !== firebaseUser.uid || !syncUsuarioRef.current.promise) {
-      syncUsuarioRef.current = {
-        uid: firebaseUser.uid,
-        promise: salvarUsuarioBasico(firebaseUser),
-      }
-    }
-
-    const data = await syncUsuarioRef.current.promise
+    const data = await salvarUsuarioBasico(firebaseUser)
     if (
       authenticatedUidRef.current !== firebaseUser.uid
       || auth.currentUser?.uid !== firebaseUser.uid
@@ -497,9 +446,10 @@ function LoginGate({ pathname, children }) {
         }
       }
 
+      if ((firebaseUser || null) !== auth.currentUser) return
       authResolvidoRef.current = true
-      await aplicarUsuario(firebaseUser)
-      if (!active) return
+      // O SDK confirma a sessão. A sincronização do perfil pode terminar depois da abertura.
+      void aplicarUsuario(firebaseUser)
 
       if (firebaseUser?.uid) {
         redirectResolvidoRef.current = true
@@ -516,7 +466,7 @@ function LoginGate({ pathname, children }) {
     })
 
     resolverGoogleRedirectUmaVez()
-      .then(async (redirectUser) => {
+      .then((redirectUser) => {
         redirectResolvidoRef.current = true
         if (!active) return
 
@@ -524,12 +474,11 @@ function LoginGate({ pathname, children }) {
           uid: redirectUser?.uid || null,
           currentUserUid: auth.currentUser?.uid || null,
         })
-        const userResolvido = redirectUser?.uid ? redirectUser : auth.currentUser?.uid ? auth.currentUser : null
+        const userResolvido = auth.currentUser
 
         if (userResolvido?.uid) {
           authResolvidoRef.current = true
-          await aplicarUsuario(userResolvido)
-          if (!active) return
+          void aplicarUsuario(userResolvido)
           if (startupTimer !== null) window.clearTimeout(startupTimer)
           debugAuth('authLoading:false', {
             motivo: redirectUser?.uid ? 'getRedirectResult recebeu user' : 'auth.currentUser usado apos redirect',
@@ -557,7 +506,7 @@ function LoginGate({ pathname, children }) {
     return () => {
       active = false
       authenticatedUidRef.current = ''
-      syncUsuarioRef.current = { uid: '', promise: null }
+      syncUsuarioRef.current = null
       if (startupTimer !== null) window.clearTimeout(startupTimer)
       off()
     }

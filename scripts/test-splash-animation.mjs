@@ -14,7 +14,7 @@ assert.match(
 )
 assert.doesNotMatch(loginGateSource, /requestAnimationFrame\(\(\) => \{\s*setSplashMinDone\(true\)/s)
 assert.match(loginGateSource, /if \(!splashDone\) \{[\s\S]*<SplashScreen/)
-assert.match(loginGateSource, /const pularVinheta = String\(pathname \|\| ''\)\.startsWith\('\/chat\/'\)/)
+assert.match(loginGateSource, /const pularVinheta = skipsStartupSplash\(pathname\)/)
 
 assert.match(splashSource, /@keyframes corre-runner-enter/)
 assert.match(splashSource, /translate3d\(-155%, 34%, 0\)/)

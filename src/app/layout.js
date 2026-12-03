@@ -1,4 +1,3 @@
-import { Geist, Geist_Mono } from "next/font/google";
 import PWARegister from "@/components/PWARegister";
 import HideNextDevIndicatorMobile from "@/components/HideNextDevIndicatorMobile";
 import EventNotificationHost from "@/components/EventNotificationHost";
@@ -7,16 +6,6 @@ import SubscriptionPaywallHost from "@/components/SubscriptionPaywallHost";
 import { TutorialProvider } from "@/components/tutorial/TutorialProvider";
 import AppLoginGate from "@/components/LoginGate";
 import "./globals.css";
-
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
 
 const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "https://corre-aqui.app";
 const appDescription = "Corre Aqui conecta clientes, corres e profissionais locais para resolver pedidos, servicos e conversas com mais seguranca.";
@@ -99,16 +88,7 @@ export const viewport = {
 export default function RootLayout({ children }) {
   return (
     <html lang="pt-BR" className="light" data-theme="light" style={{ colorScheme: "light" }}>
-      <body
-        className={`
-          ${geistSans.variable}
-          ${geistMono.variable}
-          antialiased
-          relative
-          z-[1]
-          text-slate-900
-        `}
-      >
+      <body className="antialiased relative z-[1] text-slate-900">
         <NotificationFeedProvider>
           <PWARegister />
           <HideNextDevIndicatorMobile />

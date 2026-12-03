@@ -12,7 +12,7 @@ import {
   useMap,
 } from "react-leaflet";
 import L from "leaflet";
-import "leaflet/dist/leaflet.css";
+import "./leafletMap.css";
 import { auth } from "@/lib/firebase";
 import { createMapNavigationSession, mapPoint, routeCoordinates } from "@/lib/mapNavigationResources";
 import { subscribeSessionEnding } from "@/lib/sessionLogout";

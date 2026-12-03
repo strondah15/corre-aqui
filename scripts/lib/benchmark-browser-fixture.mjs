@@ -9,11 +9,16 @@ const account = {
   providerUserInfo: [{ providerId, rawId: uid, email, displayName }],
 }
 
-function install(origin, authKey, user, uid) {
+function install(origin, authKey, user, uid, trace) {
   if (location.origin !== origin || window.top !== window) return
   const profile = { uid, nome: user.displayName, cadastroCompleto: true, cidade: 'Nova Iguaçu', estado: 'RJ' }
   const counters = { reads: 0, listens: 0, unlistens: 0, localWrites: 0, active: 0, peak: 0, bytes: 0, writeGroups: {} }
   globalThis.__correFixture = counters
+  if (trace) counters.timeline = []
+  const record = (event, reference = '') => {
+    if (!trace || counters.timeline.length >= 60) return
+    counters.timeline.push({ event, reference: String(reference).replaceAll(uid, '{fixture}'), ms: performance.now() })
+  }
   localStorage.setItem(authKey, JSON.stringify(user))
   localStorage.setItem('firebase:previous_websocket_failure', 'false')
   localStorage.setItem('meuId', uid)
@@ -50,9 +55,11 @@ function install(origin, authKey, user, uid) {
     constructor(url) {
       const domain = new URL(url).hostname
       if (domain !== 'corre-aqui-staging-default-rtdb.firebaseio.com') throw new Error('Fixture fora do host esperado')
+      record('rtdb:socket_requested')
       setTimeout(() => {
         if (this.closed) return
         this.onopen?.()
+        record('rtdb:connected')
         this.receive({ t: 'c', d: { t: 'h', d: { ts: Date.now(), v: '5', h: domain, s: 'fixture-session' } } })
       }, 5)
     }
@@ -77,9 +84,10 @@ function install(origin, authKey, user, uid) {
       setTimeout(() => {
         if (this.closed) return
         let result = null
-        if (a === 'g') { counters.reads++; result = read(b.p) }
+        if (a === 'g') { counters.reads++; result = read(b.p); record('rtdb:get_response', b.p) }
         if (a === 'q') {
           counters.listens++
+          record('rtdb:listen_snapshot', b.p)
           if (!this.subscriptions.has(scope)) {
             this.subscriptions.add(scope)
             counters.active++
@@ -97,6 +105,7 @@ function install(origin, authKey, user, uid) {
           const fields = Object.keys(b.d || {}).sort().slice(0, 8).map((field) => field.replaceAll(uid, '{fixture}')).join(',')
           const group = `${a} ${path}${fields ? ` (${fields})` : ''}`
           counters.writeGroups[group] = (counters.writeGroups[group] ?? 0) + 1
+          if (a === 'p' || a === 'm') record('rtdb:write_ack', b.p)
         }
         if (a === 'p' || a === 'm') {
           const applied = resolveTimestamps(b.d)
@@ -118,7 +127,7 @@ function install(origin, authKey, user, uid) {
   }
 }
 
-export function browserFixtureSource(origin) {
+export function browserFixtureSource(origin, { trace = false } = {}) {
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
   const apiKey = 'offline-build-only'
   const seconds = Math.floor(Date.now() / 1_000)
@@ -128,7 +137,7 @@ export function browserFixtureSource(origin) {
     providerData: [{ providerId, uid, email, displayName }],
     stsTokenManager: { refreshToken: 'not-a-real-token', accessToken, expirationTime: (seconds + 3600) * 1000 },
   }
-  return `(${install.toString()})(${JSON.stringify(origin)}, ${JSON.stringify(`firebase:authUser:${apiKey}:[DEFAULT]`)}, ${JSON.stringify(user)}, ${JSON.stringify(uid)});`
+  return `(${install.toString()})(${JSON.stringify(origin)}, ${JSON.stringify(`firebase:authUser:${apiKey}:[DEFAULT]`)}, ${JSON.stringify(user)}, ${JSON.stringify(uid)}, ${trace === true});`
 }
 
 export function browserFixtureResponse(request, origin) {

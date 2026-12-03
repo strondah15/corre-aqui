@@ -119,7 +119,7 @@ function PublicProfileLoading() {
 }
 
 const MapinhaModal = dynamic(() => import('./MapinhaModal'), { ssr: false })
-const ClienteHome = dynamic(() => import('@/components/ClienteHome'), { loading: ClientHomeSkeleton })
+const LazyClienteHome = dynamic(() => import('@/components/ClienteHome'), { loading: ClientHomeSkeleton })
 const PerfilDrawer = dynamic(() => import('@/components/PerfilDrawer'), { loading: ProfileDrawerSkeleton })
 const ModalIA = dynamic(() => import('./ModalIA'), { loading: CreationModalLoading })
 const ModalAgenda = dynamic(() => import('./ModalAgenda'), { loading: AgendaModalLoading })
@@ -1270,7 +1270,7 @@ function GlobalProfileFab({ fotoURL, avatarEmoji, iniciais, count = 0, onClick, 
   )
 }
 
-export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {}) {
+export default function Mapadinamico({ initialMode = 'corre', clientHome: ClientHome = LazyClienteHome, onBackToMode } = {}) {
   const router = useRouter()
   const [tab, setTab] = useState('corre') // corre | inbox | agenda
   const [correCommunicationTab, setCorreCommunicationTab] = useState('conversations')
@@ -4335,7 +4335,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
         {/* CLIENTE */}
         {modoApp === 'cliente' && (
           <div className="space-y-4">
-            <ClienteHome
+            <ClientHome
               currentUid={meuId}
               meuNome={meuNome}
               onlineUsers={onlineUsers}

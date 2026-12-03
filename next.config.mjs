@@ -18,6 +18,12 @@ const nextConfig = {
   async headers() {
     return [
       {
+        source: "/:dashboard(cliente|corre)",
+        headers: [
+          { key: "Link", value: '</cliente-home-map-bg-v3.webp>; rel=preload; as=image; type="image/webp"' },
+        ],
+      },
+      {
         source: "/(.*)",
         headers: [
           { key: "X-Content-Type-Options", value: "nosniff" },

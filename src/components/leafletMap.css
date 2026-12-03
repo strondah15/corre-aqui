@@ -1,0 +1,6 @@
+@import "leaflet/dist/leaflet.css";
+
+.leaflet-container {
+  background: transparent !important;
+  font-family: var(--font-sans);
+}

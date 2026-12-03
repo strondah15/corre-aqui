@@ -1,4 +1,3 @@
-@import 'leaflet/dist/leaflet.css';
 @import "tailwindcss";
 
 /*
@@ -175,15 +174,6 @@ body::after {
 /* Controles nativos também permanecem claros quando o aparelho está em dark. */
 input, textarea, select {
   color-scheme: light;
-}
-
-/* ============================= */
-/* MAPA (Leaflet) AJUSTES */
-/* ============================= */
-
-.leaflet-container {
-  background: transparent !important;
-  font-family: var(--font-sans);
 }
 
 /* ============================= */
