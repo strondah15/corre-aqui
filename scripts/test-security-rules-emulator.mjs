@@ -54,6 +54,7 @@ import { attendanceEarning } from '../src/lib/attendanceEarnings.js'
 import { storeAttendanceProposalNotification } from '../src/lib/attendanceProposalNotifications.js'
 import { approximateServiceBase, assessPublicOrderWorkArea } from '../src/lib/serviceGeography.js'
 import { createFavoriteSession, favoriteProfessionalIds, FAVORITE_LIMIT } from '../src/lib/favoriteProfessionals.js'
+import { getClientOrderDetails, listClientOrderHistory } from '../src/lib/clientOrderHistoryServer.js'
 
 const PROJECT_ID = 'demo-corre-aqui-security'
 const rawHost = String(process.env.FIREBASE_DATABASE_EMULATOR_HOST || '')
@@ -1253,6 +1254,40 @@ try {
     await assertFails(remove(ref(clientDb, `${rootName}/client-A/server-existing`)))
   }
 
+  const mirroredNotice = (await adminDatabase.ref(`notifications/${CLIENT}/server-existing`).get()).val()
+  const nextEvent = { ...mirroredNotice, id: 'next-notice', eventId: 'next-notice', lida: false, read: false }
+  delete nextEvent.lidaEm
+  delete nextEvent.vistoEm
+  await adminDatabase.ref().update({
+    [`notifications/${CLIENT}/next-notice`]: nextEvent,
+    [`notificacoes/${CLIENT}/next-notice`]: nextEvent,
+  })
+
+  const markAllReads = {}
+  for (const rootName of ['notifications', 'notificacoes']) {
+    const path = `${rootName}/${CLIENT}/next-notice`
+    markAllReads[`${path}/lida`] = true
+    markAllReads[`${path}/read`] = true
+    markAllReads[`${path}/lidaEm`] = serverTimestamp()
+    markAllReads[`${path}/vistoEm`] = serverTimestamp()
+    const ownFeed = query(ref(clientDb, `${rootName}/${CLIENT}`), limitToLast(80))
+    const otherFeed = query(ref(workerDb, `${rootName}/${CLIENT}`), limitToLast(80))
+    assert.equal((await assertSucceeds(get(ownFeed))).child('next-notice/read').val(), false)
+    await assertFails(get(otherFeed))
+  }
+  await assertFails(update(ref(workerDb), markAllReads))
+  await assertFails(update(ref(clientDb), { ...markAllReads, [`${proposalNoticePath}/read`]: true }))
+  assert.equal((await get(ref(clientDb, `notifications/${CLIENT}/next-notice/read`))).val(), false)
+
+  await assertSucceeds(update(ref(clientDb), markAllReads))
+  for (const rootName of ['notifications', 'notificacoes']) {
+    const marked = (await get(ref(clientDb, `${rootName}/${CLIENT}/next-notice`))).val()
+    assert.equal(marked.read, true)
+    assert.equal(marked.lida, true)
+    assert.equal(marked.titulo, nextEvent.titulo)
+    assert.ok(marked.lidaEm >= readTime && marked.vistoEm >= readTime)
+  }
+
   const pushTokenKey = 'local-emulator-token-key'
   const pushRegistration = {
     [`users/${CLIENT}/notificacoes`]: true,
@@ -1668,7 +1703,52 @@ try {
   await adminDatabase.ref().update({ 'publicProfiles/zz-cursor-1': { uid: 'zz-cursor-1' }, 'publicProfiles/zz-cursor-2': { uid: 'zz-cursor-2' }, 'publicProfiles/zz-cursor-3': { uid: 'zz-cursor-3' } })
   assert.deepEqual(toKeys(await adminDatabase.ref('publicProfiles').orderByKey().startAfter('zz-cursor-1').limitToFirst(1).get()), ['zz-cursor-2'])
 
-  console.log('Firebase Emulator: pedidos, chat, Portfólio, negociação, preferências, suporte, push, agenda, abrangência privada e cursores verificados')
+  const historyOwner = 'history-owner'
+  const historyProfessional = 'history-provider'
+  const historyRows = Object.fromEntries(Array.from({ length: 22 }, (_, index) => {
+    const id = `history-${String(index).padStart(2, '0')}`
+    return [`pedidos/${id}`, {
+      id, status: 'finalizado', titulo: index === 0 ? 'Iluminação antiga' : 'Pedido anterior', criadoEm: baseTime + index,
+      criador: { id: historyOwner }, aceite: { id: historyProfessional },
+      local: { lat: -22.901, lng: -43.187 },
+    }]
+  }))
+  await adminDatabase.ref().update({
+    ...historyRows,
+    'pedidos/history-cancelled': { status: 'cancelado', titulo: 'Cancelado antes do aceite', criador: { id: historyOwner } },
+    'pedidos/history-tracking': {
+      status: 'a_caminho', titulo: 'Pedido em andamento', criador: { id: historyOwner },
+      aceite: { id: historyProfessional }, local: { lat: -22.901, lng: -43.187 },
+    },
+    'privateRequests/history-appointment': {
+      tipo: 'agendamento', status: 'agendado', clienteId: historyOwner, profissionalId: historyProfessional,
+    },
+  })
+  const archiveQuery = { database: adminDatabase, uid: historyOwner, tab: 'concluidos', search: 'iluminacao' }
+  const firstArchive = await listClientOrderHistory(archiveQuery)
+  assert.deepEqual(firstArchive.items, [])
+  assert.ok(firstArchive.cursor, 'a primeira página sem resultados mantém acesso ao histórico anterior')
+  await assert.rejects(listClientOrderHistory({ ...archiveQuery, uid: OUTSIDER, cursor: firstArchive.cursor }), { status: 400 })
+  const pastArchive = await listClientOrderHistory({ ...archiveQuery, cursor: firstArchive.cursor })
+  assert.deepEqual(pastArchive.items.map(({ id }) => id), ['history-00'])
+  assert.equal(pastArchive.items[0].local, undefined, 'a lista não contém a posição exata')
+  assert.equal(pastArchive.cursor, null)
+
+  const activeArchive = await listClientOrderHistory({ database: adminDatabase, uid: historyOwner })
+  assert.ok(activeArchive.items.some(({ id }) => id === 'history-appointment'))
+  const cancelledArchive = await listClientOrderHistory({ database: adminDatabase, uid: historyOwner, tab: 'cancelados' })
+  assert.ok(cancelledArchive.items.some(({ id }) => id === 'history-cancelled'))
+  const detail = { database: adminDatabase, uid: historyOwner, kind: 'pedido', id: 'history-tracking', withMap: true }
+  await assert.rejects(getClientOrderDetails({ ...detail, uid: OUTSIDER }), { status: 404 })
+  await adminDatabase.ref(`users/${historyProfessional}/privacy/shareLocationDuringActiveJob`).set(false)
+  await assert.rejects(getClientOrderDetails(detail), { status: 403 })
+  await adminDatabase.ref(`users/${historyProfessional}/privacy/shareLocationDuringActiveJob`).set(true)
+  const tracking = await getClientOrderDetails(detail)
+  assert.equal(tracking.allowRoute, true)
+  assert.deepEqual(tracking.pedidoLocal, { lat: -22.901, lng: -43.187 })
+  await assert.rejects(getClientOrderDetails({ ...detail, id: 'history-00' }), { status: 404 })
+
+  console.log('Firebase Emulator: pedidos, chat, Portfólio, negociação, preferências, suporte, push, agenda, abrangência privada, cursores e histórico verificados')
 } finally {
   await deleteAdminApp(adminApp)
   await testEnv.cleanup()

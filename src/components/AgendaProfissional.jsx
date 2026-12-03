@@ -5,6 +5,7 @@ import { auth, database } from '@/lib/firebase'
 import { respondPrivateRequest } from '@/lib/privateRequests'
 import { respondLegacyAgendamento, subscribeParticipantAgendamentos } from '@/lib/agendamentos'
 import { ListPanelSkeleton } from '@/components/LoadingSkeletons'
+import NotificationBadge from './NotificationBadge'
 import { attendancePricePresentation } from '@/lib/attendancePricing'
 import { attendanceEarning } from '@/lib/attendanceEarnings'
 import { formatServicePriceCents } from '@/lib/servicePricing'
@@ -291,16 +292,13 @@ function Header({ nome, fotoURL, notificacoesCount, onAbrirPerfil, onAbrirNotifi
       <div className="flex shrink-0 items-center gap-2">
         <button
           type="button"
+          data-notification-bell
           onClick={onAbrirNotificacoes}
           className="relative grid h-11 w-11 place-items-center rounded-full border border-slate-100 bg-white text-blue-700 shadow-sm transition active:scale-[0.97] md:h-12 md:w-12"
           aria-label="Notificações"
         >
           <Icon name="bell" className="h-5 w-5" />
-          {Number(notificacoesCount || 0) > 0 ? (
-            <span className="absolute -right-1 -top-1 grid h-5 min-w-[20px] place-items-center rounded-full bg-blue-600 px-1 text-[10px] font-black text-white">
-              {Math.min(Number(notificacoesCount || 0), 9)}
-            </span>
-          ) : null}
+          <NotificationBadge count={notificacoesCount} floating />
         </button>
         <button
           type="button"

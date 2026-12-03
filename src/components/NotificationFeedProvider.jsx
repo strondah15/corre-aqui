@@ -3,8 +3,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { onAuthStateChanged } from 'firebase/auth'
 import { auth, database } from '@/lib/firebase'
-import { limitToLast, onValue, query, ref, set } from '@/lib/firebaseDebug'
+import { limitToLast, onValue, query, ref, serverTimestamp, set, update } from '@/lib/firebaseDebug'
 import { trustedNotificationId } from '@/lib/notificationPolicy'
+import { isChatNotificationFor, mergeNotificationFeed, notificationReadPatch } from '@/lib/notificationInbox'
 import {
   createNotificationAudio,
   createNotificationSoundSession,
@@ -15,7 +16,7 @@ import {
 const FEED_LIMIT = 80
 const emptyEntries = Object.freeze([])
 const emptyFeed = Object.freeze({
-  uid: '', legacy: emptyEntries, modern: emptyEntries,
+  uid: '', legacy: emptyEntries, modern: emptyEntries, items: emptyEntries, unreadCount: 0,
   legacyStatus: 'loading', modernStatus: 'loading', preferences: null,
 })
 const FeedContext = createContext(null)
@@ -24,15 +25,12 @@ const emptyActions = {
   changeSound: async () => false, previewSound: async () => false,
   observeOpenOrders: () => {}, isActiveChat: () => false,
   changeChatEffects: async () => false, observeChatMessages: () => {},
+  markNotificationsRead: async () => false,
   beginChatCapture: () => ({ ready: Promise.resolve(), release: () => {} }), playChatEffect: () => {},
 }
 
 function currentChatId() {
   return /^\/chat\/([A-Za-z0-9_-]+)\/?$/.exec(window.location.pathname)?.[1] || ''
-}
-
-export function notificationFeedWindow(entries, limit) {
-  return Object.fromEntries(entries.slice(-limit))
 }
 
 export function useNotificationFeed(expectedUid) {
@@ -51,6 +49,23 @@ export default function NotificationFeedProvider({ children }) {
   const runtimeRef = useRef(null)
   const mentionsChat = useRef('')
 
+  const markNotificationsRead = useCallback(async (uid, itemIds) => {
+    const session = runtimeRef.current
+    if (!session?.isCurrent() || uid !== session.user.uid) return false
+    const ids = new Set(itemIds)
+    const items = session.items.filter((item) => ids.has(item.id) && !item.read)
+    const pending = items.map((item) => session.pendingReads.get(item.id)).filter(Boolean)
+    const fresh = items.filter((item) => !session.pendingReads.has(item.id))
+    const patch = notificationReadPatch(uid, fresh, serverTimestamp())
+    if (Object.keys(patch).length) {
+      const write = update(ref(database), patch).then(() => true, () => false)
+      for (const item of fresh) session.pendingReads.set(item.id, write)
+      pending.push(write)
+      void write.then(() => fresh.forEach((item) => session.pendingReads.delete(item.id)))
+    }
+    return (await Promise.all(pending)).every(Boolean) && session.isCurrent()
+  }, [])
+
   useEffect(() => onAuthStateChanged(auth, setUser), [])
   useEffect(() => {
     const updateChat = (event) => {
@@ -58,6 +73,7 @@ export default function NotificationFeedProvider({ children }) {
       if (event.detail?.active === false && mentionsChat.current !== id) return
       mentionsChat.current = event.detail?.active === false ? '' : id
       runtimeRef.current?.sound.setActiveChat(mentionsChat.current || currentChatId())
+      runtimeRef.current?.markOpenChatRead()
     }
     window.addEventListener('correaqui:active-chat', updateChat)
     return () => window.removeEventListener('correaqui:active-chat', updateChat)
@@ -89,16 +105,37 @@ export default function NotificationFeedProvider({ children }) {
       },
       locks: navigator.locks,
     })
-    runtimeRef.current = { user, isCurrent, sound }
+    let activeChat = ''
+    let attempted = new Set()
+    const session = { user, isCurrent, sound, items: emptyEntries, pendingReads: new Map(), markOpenChatRead }
+    runtimeRef.current = session
     sound.setActiveChat(mentionsChat.current || currentChatId())
+
+    function markOpenChatRead() {
+      if (!isCurrent()) return
+      const chatId = mentionsChat.current || currentChatId()
+      if (chatId !== activeChat) {
+        activeChat = chatId
+        attempted = new Set()
+      }
+      const ids = session.items.filter((item) => !item.read && !attempted.has(item.id) && isChatNotificationFor(item, chatId))
+        .map((item) => item.id)
+      if (!ids.length) return
+      ids.forEach((id) => attempted.add(id))
+      void markNotificationsRead(uid, ids)
+    }
 
     function updateRoot(key, status, entries) {
       if (!isCurrent()) return
       feed = { ...feed, [key]: entries, [`${key}Status`]: status }
+      session.items = mergeNotificationFeed(uid, feed.legacy, feed.modern)
+      feed.items = session.items
+      feed.unreadCount = feed.items.filter((item) => !item.read).length
       setSnapshot(feed)
       if (feed.legacyStatus === 'loading' || feed.modernStatus === 'loading') return
       sound.setActiveChat(mentionsChat.current || currentChatId())
       sound.observe('notifications', [...feed.legacy, ...feed.modern].map(([id, notification]) => ({ id, notification })))
+      markOpenChatRead()
     }
 
     function subscribeRoot(key, root) {
@@ -146,7 +183,7 @@ export default function NotificationFeedProvider({ children }) {
       document.removeEventListener('visibilitychange', sound.visibilityChanged)
       sound.dispose()
     }
-  }, [user])
+  }, [markNotificationsRead, user])
 
   const changeAudioPreference = useCallback(async (field, enabled, expectedUid) => {
     const session = runtimeRef.current
@@ -202,10 +239,16 @@ export default function NotificationFeedProvider({ children }) {
 
   const actions = useMemo(() => ({
     changeSound, previewSound, isActiveChat, observeOpenOrders,
-    changeChatEffects, beginChatCapture, playChatEffect, observeChatMessages,
-  }), [changeSound, isActiveChat, observeOpenOrders, previewSound, changeChatEffects, beginChatCapture, playChatEffect, observeChatMessages])
+    changeChatEffects, beginChatCapture, playChatEffect, observeChatMessages, markNotificationsRead,
+  }), [changeSound, isActiveChat, observeOpenOrders, previewSound, changeChatEffects, beginChatCapture, playChatEffect, observeChatMessages, markNotificationsRead])
 
   const feed = user && snapshot.user === user && auth.currentUser === user ? snapshot : emptyFeed
+  const badgeCount = feed.preferences?.enabled === false ? 0 : feed.unreadCount
+  useEffect(() => {
+    if (badgeCount) navigator.setAppBadge?.(badgeCount)?.catch(() => {})
+    else navigator.clearAppBadge?.()?.catch(() => {})
+  }, [badgeCount])
+
   return <ActionsContext.Provider value={actions}>
     <FeedContext.Provider value={feed}>{children}</FeedContext.Provider>
   </ActionsContext.Provider>

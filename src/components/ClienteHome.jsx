@@ -6,6 +6,7 @@ import { getProfessionDisplayName, getProfessionSearchText, normalizeProfessionS
 import ListaProfissionais, { DirectoryModeSwitch } from './ListaProfissionais'
 import { useSessionViewCache } from '@/components/SessionViewContext'
 import { ListPanelSkeleton } from './LoadingSkeletons'
+import NotificationBadge from './NotificationBadge'
 import { buildProfessionalReputation } from '@/lib/professionalReputation'
 import { canAppearInPublicDirectory } from '@/lib/publicWorkProfile'
 
@@ -936,6 +937,7 @@ const ClienteHome = memo(function ClienteHome({
   onCriarPedido,
   onIrAoVivo,
   onAbrirNotificacoes,
+  notificacoesCount = 0,
   onlineUsers = [],
   onlineLoading = false,
   onlineError = '',
@@ -1290,11 +1292,14 @@ const ClienteHome = memo(function ClienteHome({
             </button>
             <button
               type="button"
+              data-notification-bell
               onClick={() => onAbrirNotificacoes?.()}
               className="relative grid h-[38px] w-[38px] place-items-center rounded-[14px] bg-white text-blue-700 shadow-[0_12px_24px_rgba(37,99,235,0.11)] min-[390px]:h-[42px] min-[390px]:w-[42px] md:h-24 md:w-24 md:rounded-[28px]"
               title="Notificações"
+              aria-label="Notificações"
             >
               <BellMiniIcon className="h-[19px] w-[19px] min-[390px]:h-[21px] min-[390px]:w-[21px] md:h-10 md:w-10" />
+              <NotificationBadge count={notificacoesCount} floating />
             </button>
           </div>
         </div>
@@ -1512,11 +1517,12 @@ const ClienteHome = memo(function ClienteHome({
 
           <button
             type="button"
-            onClick={() => onAbrirPerfil?.()}
-            className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl border border-white/10 bg-white/[0.08] text-base font-black text-white transition hover:bg-white/[0.12] active:scale-[0.98] md:h-11 md:w-11"
-            title="Notificações e perfil"
+            onClick={() => onAbrirNotificacoes?.()}
+            className="relative grid h-10 w-10 shrink-0 place-items-center rounded-2xl border border-slate-200 bg-white text-blue-800 transition hover:bg-blue-50 active:scale-[0.98] md:h-11 md:w-11"
+            title="Notificações"
           >
-            🔔
+            <BellMiniIcon className="size-5" />
+            <NotificationBadge count={notificacoesCount} floating />
           </button>
         </div>
 

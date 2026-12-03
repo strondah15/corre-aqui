@@ -3,9 +3,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { usePathname, useRouter } from 'next/navigation'
-import { get, ref, update } from '@/lib/firebaseDebug'
+import { get, ref } from '@/lib/firebaseDebug'
 import { auth, database } from '@/lib/firebase'
-import { notificationFeedWindow, useNotificationFeed } from '@/components/NotificationFeedProvider'
+import { useNotificationFeed } from '@/components/NotificationFeedProvider'
 import {
   EVENT_NOTIFICATION_TYPES,
   formatEventSchedule,
@@ -17,14 +17,6 @@ import {
 import { getChatOriginFromContext } from '@/lib/chatNavigation'
 
 const DEBUG_EVENT_NOTIFICATIONS = process.env.NODE_ENV !== 'production'
-
-function logEventNotificationError(label, error) {
-  if (DEBUG_EVENT_NOTIFICATIONS) {
-    console.error(label, error)
-    return
-  }
-  console.error(label, { code: error?.code || error?.name || 'unknown' })
-}
 
 function text(...values) {
   return values.map((value) => String(value ?? '').trim()).find(Boolean) || ''
@@ -43,10 +35,6 @@ function initials(name) {
     .map((part) => part[0])
     .join('')
     .toUpperCase()
-}
-
-function getTimestamp(notification = {}) {
-  return Number(notification.criadoEm || notification.createdAt || notification.aceitoEm || 0)
 }
 
 function isPrivateNotificationSource(notification = {}) {
@@ -111,37 +99,6 @@ function EventAvatar({ name, url }) {
       <span className="absolute bottom-0 right-0 h-3.5 w-3.5 rounded-full border-2 border-white bg-emerald-500 dark:border-slate-900" />
     </div>
   )
-}
-
-function mergeNotificationRoots(uid, modern = {}, legacy = {}) {
-  const merged = new Map()
-  const recipientUid = text(uid)
-
-  const collect = (rootName, values) => {
-    Object.entries(values || {}).forEach(([firebaseId, value]) => {
-      if (!value || typeof value !== 'object' || !isEssentialEventNotification(value)) return
-      const id = text(value.eventId, value.id, firebaseId)
-      if (!id) return
-      const previous = merged.get(id) || { _paths: [] }
-      const read = previous.lida === true || previous.read === true || value.lida === true || value.read === true
-      merged.set(id, {
-        ...previous,
-        ...value,
-        id,
-        eventId: text(value.eventId, id),
-        lida: read,
-        read,
-        _paths: Array.from(new Set([
-          ...(previous._paths || []),
-          ...(recipientUid ? [`${rootName}/${recipientUid}/${firebaseId}`] : []),
-        ])),
-      })
-    })
-  }
-
-  collect('notificacoes', legacy)
-  collect('notifications', modern)
-  return Array.from(merged.values())
 }
 
 function buildCardData(notification = {}, source = {}) {
@@ -213,23 +170,20 @@ export default function EventNotificationHost() {
   const router = useRouter()
   const pathname = usePathname()
   const navigationLockRef = useRef('')
-  const { feed } = useNotificationFeed()
-  const { uid, modern, legacy } = feed
+  const { feed, markNotificationsRead } = useNotificationFeed()
+  const { uid, items } = feed
   const [dismissed, setDismissed] = useState(() => new Set())
   const [source, setSource] = useState(null)
 
   useEffect(() => { setDismissed(new Set()) }, [uid])
 
   const notification = useMemo(() => {
-    return mergeNotificationRoots(uid, notificationFeedWindow(modern, 40), notificationFeedWindow(legacy, 40))
-      .filter((item) => Boolean(getEventSourceId(item)))
-      .filter((item) => !item.lida && !item.read && !dismissed.has(item.eventId || item.id))
-      .filter((item) => {
-        if (text(item.tipoEvento).toUpperCase() !== EVENT_NOTIFICATION_TYPES.AGENDAMENTO_SOLICITADO) return true
-        return !item.eventoStatus || ['pendente', 'aguardando'].includes(text(item.eventoStatus).toLowerCase())
-      })
-      .sort((a, b) => getTimestamp(b) - getTimestamp(a))[0] || null
-  }, [dismissed, legacy, modern, uid])
+    return items.find((item) => {
+      if (!isEssentialEventNotification(item) || !getEventSourceId(item) || item.read || dismissed.has(item.id)) return false
+      if (text(item.tipoEvento).toUpperCase() !== EVENT_NOTIFICATION_TYPES.AGENDAMENTO_SOLICITADO) return true
+      return !item.eventoStatus || ['pendente', 'aguardando'].includes(text(item.eventoStatus).toLowerCase())
+    }) || null
+  }, [dismissed, items])
 
   useEffect(() => {
     let active = true
@@ -264,28 +218,8 @@ export default function EventNotificationHost() {
     if (!item || !uid || auth.currentUser?.uid !== uid) return
     const eventId = item.eventId || item.id
     setDismissed((current) => new Set([...current, eventId]))
-    const vistoEm = Date.now()
-    await Promise.all(
-      (item._paths || []).map(async (path) => {
-        try {
-          if (auth.currentUser?.uid !== uid) return
-          await update(ref(database, path), { lida: true, read: true, vistoEm })
-        } catch (error) {
-          if (DEBUG_EVENT_NOTIFICATIONS && auth.currentUser?.uid === uid) {
-            console.warn('[AGENDA_NOTIFICATION]', {
-              operation: 'update',
-              path,
-              authUid: auth.currentUser?.uid || null,
-              recipientUid: uid,
-              eventType: text(item.tipoEvento, item.tipo),
-              existingNotification: true,
-              error: { code: error?.code || null },
-            })
-          }
-        }
-      }),
-    )
-  }, [uid])
+    await markNotificationsRead(uid, [item.id])
+  }, [markNotificationsRead, uid])
 
   useEffect(() => {
     if (!notification || !source) return

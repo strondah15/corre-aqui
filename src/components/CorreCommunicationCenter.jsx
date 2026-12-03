@@ -1,151 +1,114 @@
 'use client'
 
-import { cloneElement, isValidElement, useCallback, useEffect, useState } from 'react'
+import { cloneElement, isValidElement, useEffect, useId, useRef, useState } from 'react'
+import { AccountIcon } from './AccountNavigation'
+import NotificationBadge from './NotificationBadge'
+import { useNotificationFeed } from './NotificationFeedProvider'
 
 const TABS = [
-  { id: 'conversations', label: 'Conversas', icon: '💬' },
-  { id: 'notices', label: 'Avisos', icon: '🔔' },
+  { id: 'conversations', label: 'Conversas', icon: 'chat' },
+  { id: 'notices', label: 'Avisos', icon: 'bell' },
 ]
 
 function normalizeTab(value) {
   return value === 'notices' ? 'notices' : 'conversations'
 }
 
-function Counter({ value }) {
-  const count = Math.max(0, Number(value || 0))
-  if (!count) return null
-
-  return (
-    <span className="grid h-5 min-w-5 place-items-center rounded-full bg-rose-500 px-1 text-[10px] font-black text-white shadow-sm">
-      {count > 99 ? '99+' : count}
-    </span>
-  )
-}
-
 export default function CorreCommunicationCenter({
+  meuId,
   conversations,
   notices,
   activeTab,
   initialTab = 'conversations',
   onTabChange,
+  onClose,
+  conversationCount,
   className = '',
 }) {
   const [internalTab, setInternalTab] = useState(() => normalizeTab(initialTab))
-  const [counts, setCounts] = useState({ conversations: 0, notices: 0 })
+  const [visited, setVisited] = useState({})
+  const [localConversationCount, setLocalConversationCount] = useState(0)
   const controlled = activeTab === 'conversations' || activeTab === 'notices'
-  const selectedTab = controlled ? normalizeTab(activeTab) : internalTab
+  const selectedTab = controlled ? activeTab : internalTab
+  const { feed } = useNotificationFeed(meuId)
+  const dialog = useRef(null)
+  const scopeId = useId()
+  const hasDialog = Boolean(onClose)
 
+  useEffect(() => { setInternalTab(normalizeTab(initialTab)) }, [initialTab])
+  useEffect(() => { setVisited((previous) => previous[selectedTab] ? previous : { ...previous, [selectedTab]: true }) }, [selectedTab])
   useEffect(() => {
-    if (!controlled) setInternalTab(normalizeTab(initialTab))
-  }, [controlled, initialTab])
+    if (!hasDialog) return
+    const element = dialog.current
+    const active = document.activeElement
+    if (!element.open) element.showModal()
+    return () => {
+      if (element.open) element.close()
+      if (active?.isConnected) active.focus({ preventScroll: true })
+    }
+  }, [hasDialog])
 
-  const updateConversationCount = useCallback((value) => {
-    const count = Math.max(0, Number(value || 0))
-    setCounts((current) => (
-      current.conversations === count ? current : { ...current, conversations: count }
-    ))
-  }, [])
-
-  const updateNoticeCount = useCallback((value) => {
-    const count = Math.max(0, Number(value || 0))
-    setCounts((current) => (
-      current.notices === count ? current : { ...current, notices: count }
-    ))
-  }, [])
-
-  const selectTab = (nextTab) => {
-    const normalized = normalizeTab(nextTab)
-    if (!controlled) setInternalTab(normalized)
-    onTabChange?.(normalized)
+  function selectTab(nextTab) {
+    if (!controlled) setInternalTab(nextTab)
+    onTabChange?.(nextTab)
   }
 
-  const conversationPanel = isValidElement(conversations)
-    ? cloneElement(conversations, {
-      compact: true,
-      onUnreadCountChange: updateConversationCount,
-    })
-    : conversations
-  const noticePanel = isValidElement(notices)
-    ? cloneElement(notices, {
-      compact: true,
-      onUnreadCountChange: updateNoticeCount,
-    })
-    : notices
+  function moveTab(event, current) {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+    event.preventDefault()
+    const next = event.key === 'Home' ? 'conversations' : event.key === 'End' ? 'notices'
+      : current === 'conversations' ? 'notices' : 'conversations'
+    selectTab(next)
+    document.getElementById(scopeId + '-' + next)?.focus()
+  }
 
-  return (
-    <section
-      className={[
-        'overflow-hidden rounded-[24px] border border-slate-200/90 bg-white/95 text-slate-950 shadow-[0_18px_55px_rgba(15,23,42,0.13)] backdrop-blur-xl dark:border-white/10 dark:bg-slate-950/95 dark:text-white md:rounded-[30px]',
-        className,
-      ].join(' ')}
-      aria-label="Central de comunicação"
-    >
-      <div className="border-b border-slate-200/90 bg-gradient-to-br from-white via-sky-50/70 to-amber-50/60 px-3 pb-3 pt-3 dark:border-white/10 dark:from-slate-950 dark:via-blue-950/35 dark:to-slate-900 md:px-4 md:pt-4">
-        <div className="flex items-center justify-between gap-3 px-1">
-          <div className="min-w-0">
-            <div className="text-[10px] font-black uppercase tracking-[0.18em] text-blue-600 dark:text-cyan-300">
-              Central de comunicação
-            </div>
-            <h2 className="mt-0.5 truncate text-lg font-black tracking-tight text-slate-950 dark:text-white md:text-xl">
-              Conversas e avisos
-            </h2>
-          </div>
-          <div className="grid h-9 w-9 shrink-0 place-items-center rounded-2xl bg-blue-600 text-base text-white shadow-[0_10px_22px_rgba(37,99,235,0.22)]" aria-hidden="true">
-            ✦
-          </div>
-        </div>
+  const content = <section data-notification-inbox aria-label="Central de comunicação"
+    className={`overflow-hidden bg-white text-slate-950 ${hasDialog
+      ? 'h-full overflow-y-auto overscroll-contain pb-[env(safe-area-inset-bottom)]'
+      : 'rounded-xl border border-slate-200'} ${className}`}>
+    <header className={`sticky top-0 z-10 border-b border-slate-200 bg-white px-2 pb-1 sm:px-3
+      ${hasDialog ? 'pt-[env(safe-area-inset-top)]' : ''}`}>
+      <div className="flex min-h-11 items-center gap-2 px-1">
+        {onClose ? <button type="button" aria-label="Voltar" title="Voltar" onClick={onClose}
+          className="grid size-11 shrink-0 place-items-center rounded-lg text-blue-800 hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-blue-700">
+          <AccountIcon name="back" />
+        </button> : null}
+        <h2 className="text-base font-extrabold">Central de comunicação</h2>
+      </div>
+      <div role="tablist" aria-label="Conversas e avisos" className="grid grid-cols-2">
+        {TABS.map(({ id, label, icon }) => {
+          const selected = selectedTab === id
+          const count = id === 'notices' ? feed.unreadCount : conversationCount ?? localConversationCount
+          return <button key={id} id={scopeId + '-' + id} type="button" role="tab"
+            aria-selected={selected} aria-controls={scopeId + '-panel-' + id} tabIndex={selected ? 0 : -1}
+            onClick={() => selectTab(id)} onKeyDown={(event) => moveTab(event, id)}
+            className={`flex min-h-11 items-center justify-center gap-2 rounded-lg text-sm font-bold focus-visible:outline-2 focus-visible:outline-blue-700
+              ${selected ? 'bg-blue-50 text-blue-800' : 'text-slate-600 hover:bg-slate-50'}`}>
+            <AccountIcon name={icon} className="size-4" />
+            {label}
+            {id === 'notices' ? <NotificationBadge count={count} /> : count > 0 ? <span className="text-xs">({count})</span> : null}
+          </button>
+        })}
+      </div>
+    </header>
 
-        <div
-          role="tablist"
-          aria-label="Escolha entre conversas e avisos"
-          className="mt-3 grid grid-cols-2 gap-1 rounded-2xl border border-slate-200 bg-slate-100/90 p-1 dark:border-white/10 dark:bg-white/[0.06]"
-        >
-          {TABS.map((tab) => {
-            const selected = selectedTab === tab.id
-            return (
-              <button
-                key={tab.id}
-                id={`corre-communication-tab-${tab.id}`}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                aria-controls={`corre-communication-panel-${tab.id}`}
-                tabIndex={selected ? 0 : -1}
-                onClick={() => selectTab(tab.id)}
-                className={[
-                  'flex h-10 min-w-0 items-center justify-center gap-2 rounded-xl px-3 text-xs font-black transition active:scale-[0.98] md:h-11 md:text-sm',
-                  selected
-                    ? 'bg-white text-blue-700 shadow-[0_8px_20px_rgba(15,23,42,0.10)] dark:bg-blue-600 dark:text-white'
-                    : 'text-slate-600 hover:bg-white/70 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-white/[0.08] dark:hover:text-white',
-                ].join(' ')}
-              >
-                <span aria-hidden="true">{tab.icon}</span>
-                <span className="truncate">{tab.label}</span>
-                <Counter value={counts[tab.id]} />
-              </button>
-            )
-          })}
-        </div>
-      </div>
+    <div id={scopeId + '-panel-conversations'} role="tabpanel" aria-labelledby={scopeId + '-conversations'}
+      hidden={selectedTab !== 'conversations'}>
+      {selectedTab === 'conversations' || visited.conversations
+        ? (isValidElement(conversations) ? cloneElement(conversations, {
+          compact: true, onUnreadCountChange: conversationCount === undefined ? setLocalConversationCount : undefined,
+        }) : conversations) : null}
+    </div>
+    <div id={scopeId + '-panel-notices'} role="tabpanel" aria-labelledby={scopeId + '-notices'}
+      hidden={selectedTab !== 'notices'}>
+      {selectedTab === 'notices' || visited.notices ? notices : null}
+    </div>
+  </section>
 
-      <div
-        id="corre-communication-panel-conversations"
-        role="tabpanel"
-        aria-labelledby="corre-communication-tab-conversations"
-        hidden={selectedTab !== 'conversations'}
-        className="min-h-[18rem] bg-white dark:bg-slate-950"
-      >
-        {conversationPanel}
-      </div>
-      <div
-        id="corre-communication-panel-notices"
-        role="tabpanel"
-        aria-labelledby="corre-communication-tab-notices"
-        hidden={selectedTab !== 'notices'}
-        className="min-h-[18rem] bg-white dark:bg-slate-950"
-      >
-        {noticePanel}
-      </div>
-    </section>
-  )
+  return onClose
+    ? <dialog ref={dialog} aria-label="Central de comunicação" onCancel={(event) => { event.preventDefault(); onClose() }}
+      className="fixed inset-0 m-auto h-[100dvh] max-h-none w-full max-w-none overflow-hidden bg-white pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] backdrop:bg-slate-900/35 sm:h-[min(88dvh,800px)] sm:w-[min(720px,calc(100%_-_2rem))] sm:rounded-2xl">
+      {content}
+    </dialog>
+    : content
 }

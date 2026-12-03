@@ -1,591 +1,367 @@
 'use client'
 
-import { useCallback, useMemo, useRef, useState } from 'react'
-import { motion } from 'framer-motion'
-import { useRouter } from 'next/navigation'
-import { ATENDIMENTO_STATUS, normalizeAtendimentoStatus } from '@/lib/atendimento'
-import { attendancePricePresentation } from '@/lib/attendancePricing'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { AccountIcon } from '@/components/AccountNavigation'
+import { useSessionViewCache } from '@/components/SessionViewContext'
 import { ListPanelSkeleton } from '@/components/LoadingSkeletons'
+import { fetchAccountData } from '@/lib/accountClient'
+import { auth } from '@/lib/firebase'
+import {
+  CLIENT_ORDER_TABS, clientOrderKey, clientOrderMatches, clientOrderStatusView, clientOrderSummary,
+  mergeClientOrderSummaries,
+} from '@/lib/clientOrderHistory'
 
-const CLIENTE_LIST_STATE_KEY = 'correAqui:listState:v2:cliente'
-const COMMERCIAL_HIGHLIGHTS_UI_ENABLED = false
+const NO_ORDERS = []
+const HISTORY_PATH = '/api/pedidos/history'
+const VIEW_TTL = 10 * 60_000
+const DATA_TTL = 2 * 60_000
+const actionClass = 'inline-flex min-h-11 items-center gap-2 rounded-lg px-2 text-left text-sm font-bold text-blue-800 hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-blue-700 disabled:text-slate-400'
+const dateTime = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
 
-function getMs(value) {
-  if (!value) return 0
-  if (typeof value === 'number') return value
-  if (typeof value === 'string') {
-    const parsed = Date.parse(value)
-    return Number.isFinite(parsed) ? parsed : 0
-  }
-  if (typeof value === 'object' && typeof value.seconds === 'number') return value.seconds * 1000
-  return 0
+function readView(storageKey) {
+  try {
+    const saved = JSON.parse(window.sessionStorage.getItem(storageKey) || 'null')
+    if (saved && Date.now() - saved.savedAt <= VIEW_TTL && CLIENT_ORDER_TABS.some(([key]) => key === saved.tab)) {
+      return { tab: saved.tab, search: typeof saved.search === 'string' ? saved.search.slice(0, 80) : '', scroll: Math.max(0, Number(saved.scroll) || 0) }
+    }
+  } catch {}
+  return { tab: 'ativos', search: '', scroll: 0 }
 }
 
-function formatTempo(value) {
-  const ms = getMs(value)
-  if (!ms) return 'Agora'
-  const diff = Math.max(0, Date.now() - ms)
-  const min = Math.floor(diff / 60000)
-  if (min < 1) return 'Agora'
-  if (min < 60) return `${min} min`
-  const horas = Math.floor(min / 60)
-  if (horas < 24) return `${horas} h`
-  if (horas < 48) return 'Ontem'
-  return `${Math.floor(horas / 24)} d`
+function orderQuery(row, tracking = false) {
+  const params = new URLSearchParams({ order: row.id, kind: row.kind })
+  if (tracking) params.set('use', 'map')
+  return HISTORY_PATH + '?' + params
 }
 
-function formatData(value) {
-  const ms = getMs(value)
-  if (!ms) return ''
-  return new Date(ms).toLocaleDateString('pt-BR', {
-    day: '2-digit',
-    month: '2-digit',
-    year: '2-digit',
-  })
-}
+function useHistory(uid, tab, search) {
+  const cache = useSessionViewCache()
+  const key = JSON.stringify([uid, tab, search])
+  const cacheKey = 'client-order-history:' + key
+  const active = useRef(null)
+  const [refresh, setRefresh] = useState(0)
+  const [state, setState] = useState(null)
+  const lastState = state?.key === key && state.refresh === refresh ? state : cache?.get(cacheKey)
 
-function getCategoria(pedido) {
-  return (
-    pedido?.categoriaNome ||
-    pedido?.categoriaLabel ||
-    pedido?.categoriaId ||
-    pedido?.categoria ||
-    pedido?.tipo ||
-    'Servico'
-  )
-}
+  useEffect(() => {
+    if (!uid) return
+    const controller = new AbortController()
+    const request = { key, controller, busy: false }
+    const cached = cache?.get(cacheKey)
+    active.current = request
+    request.busy = true
+    const params = new URLSearchParams({ tab, search })
+    fetchAccountData(uid, HISTORY_PATH + '?' + params, { signal: controller.signal })
+      .then((data) => {
+        if (controller.signal.aborted) return
+        const next = {
+          key, refresh, first: data.items, older: cached?.older,
+          cursor: cached?.older ? cached.cursor : data.cursor,
+        }
+        cache?.set(cacheKey, next, DATA_TTL)
+        setState(next)
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setState({ ...cached, key, refresh, error: 'refresh' })
+      })
+      .finally(() => { request.busy = false })
+    return () => { controller.abort() }
+  }, [cache, cacheKey, key, refresh, search, tab, uid])
 
-function getDistancia(pedido) {
-  const raw =
-    pedido?.distanciaKm ??
-    pedido?.distancia_km ??
-    pedido?.distancia ??
-    pedido?.local?.distanciaKm ??
-    pedido?.local?.distancia
-
-  if (raw == null || raw === '') return pedido?.local?.lat != null && pedido?.local?.lng != null ? 'Mapa' : 'Local a combinar'
-  if (typeof raw === 'string' && raw.toLowerCase().includes('km')) return raw
-
-  const number = Number(raw)
-  if (Number.isFinite(number)) return `${number.toFixed(number >= 10 ? 0 : 1).replace('.', ',')} km`
-  return String(raw)
-}
-
-function getStatusKey(pedido) {
-  const status = normalizeAtendimentoStatus(pedido?.status)
-  if (pedido?.problemaServico) return 'problema'
-  if (status === ATENDIMENTO_STATUS.AGUARDANDO_CONFIRMACAO) return 'aguardando_confirmacao'
-  if (
-    status === 'aceito' ||
-    status === 'aguardando_inicio' ||
-    status === 'em_atendimento' ||
-    status === 'agendado' ||
-    status === 'em_andamento' ||
-    status === 'a_caminho' ||
-    status === 'chegou' ||
-    status === 'andamento'
-  ) return 'aceito'
-  if (status === 'concluido' || status === 'finalizado' || status === 'feito') return 'concluido'
-  if (status === 'cancelado' || status === 'recusado') return 'cancelado'
-  return 'aberto'
-}
-
-function hasActiveCommercialBoost(pedido) {
-  const candidates = [
-    pedido?.featuredBoost,
-    pedido?.featuredRequestEntitlement,
-    pedido?.boost,
-  ]
-
-  return candidates.some((boost) => {
-    if (!boost || typeof boost !== 'object') return false
-    const active = boost.active === true || boost.ativo === true || String(boost.status || '').toLowerCase() === 'active'
-    if (!active) return false
-    const expiresAt = getMs(boost.expiresAt || boost.expiraEm || boost.validoAte || boost.until)
-    return !expiresAt || expiresAt > Date.now()
-  })
-}
-
-function canBoostPedido(pedido, meuId) {
-  if (!pedido || pedido.privateRequest) return false
-  if (String(pedido?.criador?.id || '') !== String(meuId || '')) return false
-  if (getStatusKey(pedido) !== 'aberto') return false
-  if (pedido?.aceite?.id || pedido?.aceitoPor || pedido?.aceitadorId) return false
-  if (pedido?.bloqueado || pedido?.blocked || pedido?.moderado || pedido?.moderation?.blocked) return false
-  if (hasActiveCommercialBoost(pedido)) return false
-  return true
-}
-
-function getStatusMeta(pedido) {
-  const key = getStatusKey(pedido)
-
-  const map = {
-    aberto: {
-      label: 'ABERTO',
-      next: 'Pedidos aguardando profissionais',
-      pill: 'border-blue-100 bg-blue-50 text-blue-700',
-      dot: 'bg-blue-500',
-      value: 'text-blue-700',
-    },
-    aceito: {
-      label: 'ACEITO',
-      next: 'Profissional ja aceitou',
-      pill: 'border-amber-100 bg-amber-50 text-amber-700',
-      dot: 'bg-amber-500',
-      value: 'text-amber-700',
-    },
-    aguardando_confirmacao: {
-      label: 'CONFIRMACAO PENDENTE',
-      next: 'Confirme a conclusao solicitada pelo profissional',
-      pill: 'border-yellow-100 bg-yellow-50 text-yellow-700',
-      dot: 'bg-yellow-500',
-      value: 'text-yellow-700',
-    },
-    concluido: {
-      label: 'CONCLUIDO',
-      next: pedido?.avaliacao ? 'Servico avaliado' : 'Aguardando avaliacao',
-      pill: 'border-emerald-100 bg-emerald-50 text-emerald-700',
-      dot: 'bg-emerald-500',
-      value: 'text-emerald-700',
-    },
-    cancelado: {
-      label: 'CANCELADO',
-      next: 'Pedido encerrado',
-      pill: 'border-slate-200 bg-slate-100 text-slate-600',
-      dot: 'bg-slate-400',
-      value: 'text-slate-600',
-    },
-    problema: {
-      label: 'PROBLEMA',
-      next: 'Acompanhe pelo chat',
-      pill: 'border-red-100 bg-red-50 text-red-700',
-      dot: 'bg-red-500',
-      value: 'text-red-700',
-    },
+  async function more() {
+    const request = active.current
+    if (!lastState?.cursor || request?.key !== key || request.busy || request.controller.signal.aborted) return
+    request.busy = true
+    const { signal } = request.controller
+    setState({ ...lastState, key, refresh, loadingMore: true, error: false })
+    try {
+      const params = new URLSearchParams({ tab, search, cursor: lastState.cursor })
+      const data = await fetchAccountData(uid, HISTORY_PATH + '?' + params, { signal })
+      if (signal.aborted) return
+      const next = { key, refresh, first: lastState.first, older: mergeClientOrderSummaries(lastState.older || NO_ORDERS, data.items), cursor: data.cursor }
+      cache?.set(cacheKey, next, DATA_TTL)
+      setState(next)
+    } catch {
+      if (!signal.aborted) setState({ ...lastState, key, refresh, loadingMore: false, error: 'page' })
+    } finally { request.busy = false }
   }
 
-  return map[key] || map.aberto
+  return { history: lastState, more, retry: () => setRefresh((count) => count + 1) }
 }
 
-function ChatIcon() {
-  return (
-    <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" aria-hidden="true">
-      <path
-        d="M7.5 18.5 4 20l1.1-3.2A7.7 7.7 0 0 1 3.5 12C3.5 7.6 7.3 4 12 4s8.5 3.6 8.5 8-3.8 8-8.5 8a9 9 0 0 1-4.5-1.5Z"
-        stroke="currentColor"
-        strokeLinejoin="round"
-        strokeWidth="1.8"
-      />
-      <path d="M8 11.8h8M8 14.4h5.2" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" />
-    </svg>
-  )
+function Badge({ status }) {
+  const { tab, label } = clientOrderStatusView(status)
+  const tone = tab === 'concluidos' ? 'bg-emerald-50 text-emerald-800'
+    : tab === 'cancelados' ? 'bg-slate-100 text-slate-700' : 'bg-blue-50 text-blue-800'
+  return <span className={`rounded-md px-2 py-1 text-xs font-bold ${tone}`}>{label}</span>
 }
 
-function SummaryIcon({ type }) {
-  if (type === 'clock') {
-    return (
-      <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" aria-hidden="true">
-        <circle cx="12" cy="12" r="8" stroke="currentColor" strokeWidth="2" />
-        <path d="M12 7.8v4.7l3 1.8" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" />
-      </svg>
-    )
-  }
-
-  if (type === 'check') {
-    return (
-      <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" aria-hidden="true">
-        <circle cx="12" cy="12" r="8" fill="currentColor" opacity="0.16" />
-        <path d="m8 12.3 2.5 2.5L16.4 9" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.4" />
-      </svg>
-    )
-  }
-
-  return (
-    <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" aria-hidden="true">
-      <path
-        d="M4 7.5c0-1.1.9-2 2-2h4l1.8 2H18c1.1 0 2 .9 2 2v7c0 1.1-.9 2-2 2H6c-1.1 0-2-.9-2-2v-9Z"
-        stroke="currentColor"
-        strokeLinejoin="round"
-        strokeWidth="2"
-      />
-      <path d="M4 10h16" stroke="currentColor" strokeLinecap="round" strokeWidth="2" />
-    </svg>
-  )
+function OrderProgress({ status }) {
+  const { label, step } = clientOrderStatusView(status)
+  if (step === null) return null
+  return <div role="progressbar" aria-label="Andamento do pedido" aria-valuemin={0} aria-valuemax={5} aria-valuenow={step}
+    aria-valuetext={label} className="mt-2 flex max-w-40 gap-1">
+    {Array.from({ length: 6 }, (_, index) => (
+      <span key={index} aria-hidden="true" className={`h-1 flex-1 rounded-full ${index < step ? 'bg-blue-700' : index === step ? 'bg-amber-400' : 'bg-slate-200'}`} />
+    ))}
+  </div>
 }
 
-function SummaryCard({ icon, value, title, subtitle, tone }) {
-  const tones = {
-    blue: 'border-blue-100 bg-blue-50/80 text-blue-700',
-    amber: 'border-amber-100 bg-amber-50/80 text-amber-700',
-    emerald: 'border-emerald-100 bg-emerald-50/80 text-emerald-700',
-  }
+function Professional({ professional }) {
+  const [broken, setBroken] = useState(false)
+  if (!professional?.name) return null
+  const initials = professional.name.split(/\s+/).slice(0, 2).map((word) => word[0]).join('').toUpperCase()
+  return <div className="mt-2 flex min-w-0 items-center gap-2 text-xs font-semibold text-slate-700">
+    {professional.photo && !broken ? (
+      // eslint-disable-next-line @next/next/no-img-element -- public profile photos come from several hosts
+      <img alt="" src={professional.photo} className="size-6 shrink-0 rounded-full object-cover" loading="lazy" referrerPolicy="no-referrer" onError={() => setBroken(true)} />
+    ) : <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center rounded-full bg-blue-50 text-[9px] font-black text-blue-800">{initials}</span>}
+    <span className="truncate">{professional.name}</span>
+  </div>
+}
 
-  return (
-    <div className={`flex min-h-[86px] items-center gap-3 rounded-[18px] border px-3 py-3 md:min-h-[98px] md:gap-4 md:px-4 ${tones[tone]}`}>
-      <div className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-current/15 bg-white/65 md:h-14 md:w-14">
-        <SummaryIcon type={icon} />
-      </div>
-      <div className="min-w-0">
-        <div className="text-2xl font-black leading-none text-slate-950">{value}</div>
-        <div className="mt-1 text-sm font-black text-current">{title}</div>
-        <div className="mt-0.5 truncate text-xs font-semibold text-slate-500">{subtitle}</div>
-      </div>
+function OrderHeading({ row }) {
+  return <div className="flex items-start gap-2.5">
+    <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-lg bg-blue-50 text-blue-800">
+      <AccountIcon name={row.scheduled ? 'calendar' : row.categoryId === 'entregas' ? 'pin' : 'briefcase'} className="size-[19px]" />
+    </span>
+    <div className="min-w-0 flex-1">
+      <h3 className="break-words text-sm font-black leading-snug text-slate-950 sm:text-base">{row.title}</h3>
+      <p className="mt-0.5 text-xs leading-4 text-slate-600">
+        {row.category}{row.createdAt ? <> · <time dateTime={new Date(row.createdAt).toISOString()}>{dateTime.format(row.createdAt)}</time></> : null}
+      </p>
+      <Professional key={row.professional?.photo || ''} professional={row.professional} />
     </div>
-  )
+    <div className="max-w-[36%] shrink-0 text-right">
+      {row.price.label ? <p className="text-xs leading-4 text-slate-600">{row.price.label}</p> : null}
+      <p className="break-words text-sm font-black text-blue-950">{row.price.value}</p>
+    </div>
+  </div>
 }
 
 export default function MeusPedidosCliente({
-  meuId,
-  corres = [],
-  privateRequests = [],
-  publicOrdersLoading = false,
-  publicOrdersError = '',
-  privateRequestsLoading = false,
-  privateRequestsError = '',
-  onAbrirChat,
-  onPreloadChat,
-  onVerMapa,
-  onConfirmarServicoFeito,
-  onProblemaServico,
-  onAvaliarServico,
-  onBoostPedido,
-  onToast,
+  meuId, corres = NO_ORDERS, privateRequests = NO_ORDERS,
+  publicOrdersLoading = false, privateRequestsLoading = false, onClose,
+  onAbrirChat, onPreloadChat, onAbrirPedido, onVerMapa, onProblemaServico,
 }) {
-  const router = useRouter()
-  const openRequestLockRef = useRef('')
-  const [filtro, setFiltro] = useState('todos')
-  const sourcesLoading = Boolean(publicOrdersLoading || privateRequestsLoading)
-  const sourceError = publicOrdersError || privateRequestsError
+  const storageKey = 'correAqui:myOrders:' + meuId
+  const [initial] = useState(() => readView(storageKey))
+  const [tab, setTab] = useState(initial.tab)
+  const [search, setSearch] = useState(initial.search)
+  const [typed, setTyped] = useState(initial.search)
+  const [selected, setSelected] = useState(null)
+  const [detail, setDetail] = useState(null)
+  const [tracking, setTracking] = useState(null)
+  const detailHeading = useId()
+  const scrollRef = useRef(null)
+  const scrollTop = useRef(initial.scroll)
+  const returnFocus = useRef(null)
+  const restored = useRef(false)
+  const detailsTitle = useRef(null)
+  const trackingRequest = useRef(null)
 
-  const meusPedidos = useMemo(() => {
-    const pedidosPublicos = (corres || [])
-      .filter((pedido) => String(pedido?.criador?.id || '') === String(meuId || ''))
-    const pedidosPrivados = (Array.isArray(privateRequests) ? privateRequests : [])
-      .filter((pedido) => String(pedido?.clienteId || '') === String(meuId || ''))
-      .map((pedido) => {
-        const status = String(pedido?.status || 'pendente').toLowerCase()
-        const aceito = status === 'aceito' || status === 'aguardando_inicio' || status === 'em_atendimento' || status === 'agendado'
-        return {
-          ...pedido,
-          id: pedido?.privateRequestId || pedido?.id,
-          privateRequest: true,
-          titulo: pedido?.servicoTitulo || pedido?.titulo || (pedido?.tipo === 'agendamento' ? 'Agendamento solicitado' : 'Pedido direto'),
-          categoriaNome: pedido?.tipo === 'agendamento' ? 'Agendamento' : 'Pedido direto',
-          status: status === 'pendente' ? 'aberto' : status,
-          criadoEm: pedido?.criadoEm,
-          atualizadoEm: pedido?.atualizadoEm,
-          criador: { id: pedido?.clienteId, nome: pedido?.clienteNome || 'Cliente' },
-          aceite: aceito ? { id: pedido?.profissionalId, nome: pedido?.profissionalNome || 'Profissional' } : null,
-        }
-      })
+  const { history, more, retry } = useHistory(meuId, tab, search)
+  const live = useMemo(() => [
+    ...corres.map((row) => clientOrderSummary(row, 'pedido', meuId)),
+    ...privateRequests.map((row) => clientOrderSummary(row, 'privateRequest', meuId, row.privateRequestId || row.id)),
+  ].filter(Boolean), [corres, meuId, privateRequests])
 
-    return [...pedidosPublicos, ...pedidosPrivados]
-      .sort((a, b) => {
-        const ta = getMs(a?.criadoEm || a?.createdAt || a?.atualizadoEm || 0)
-        const tb = getMs(b?.criadoEm || b?.createdAt || b?.atualizadoEm || 0)
-        return tb - ta
-      })
-  }, [corres, meuId, privateRequests])
+  const authorized = Boolean(meuId && auth.currentUser?.uid === meuId)
+  const loading = authorized && (!history || (history.error && (publicOrdersLoading || privateRequestsLoading)))
+  const stored = mergeClientOrderSummaries(history?.older || NO_ORDERS, history?.first || NO_ORDERS)
+  const combined = mergeClientOrderSummaries(stored, live)
+  const rows = authorized ? combined.filter((row) => clientOrderMatches(row, tab, search)) : NO_ORDERS
+  const selectedKey = selected ? clientOrderKey(selected) : ''
+  const detailData = detail?.key === selectedKey ? detail : null
+  const currentSelection = combined.find((row) => clientOrderKey(row) === selectedKey) || selected
+  const focused = authorized && currentSelection
+    ? (detailData?.data?.updatedAt > currentSelection.updatedAt ? detailData.data : currentSelection) : null
 
-  const totals = useMemo(() => {
-    return meusPedidos.reduce(
-      (acc, pedido) => {
-        const key = getStatusKey(pedido)
-        acc.todos += 1
-        if (key === 'aberto') acc.abertos += 1
-        if (key === 'aceito' || key === 'aguardando_confirmacao') acc.andamento += 1
-        if (key === 'concluido') acc.concluidos += 1
-        if (key === 'cancelado') acc.cancelados += 1
-        if (key === 'problema') acc.problemas += 1
-        return acc
-      },
-      { todos: 0, abertos: 0, andamento: 0, concluidos: 0, cancelados: 0, problemas: 0 }
-    )
-  }, [meusPedidos])
-
-  const pedidosFiltrados = useMemo(() => {
-    return meusPedidos.filter((pedido) => {
-      const key = getStatusKey(pedido)
-      if (filtro === 'todos') return true
-      if (filtro === 'andamento') return key === 'aceito' || key === 'aguardando_confirmacao'
-      if (filtro === 'concluidos') return key === 'concluido'
-      if (filtro === 'cancelados') return key === 'cancelado'
-      return key === filtro
-    })
-  }, [filtro, meusPedidos])
-
-  const filtros = useMemo(
-    () => [
-      ['todos', 'Todos', totals.todos],
-      ['andamento', 'Em andamento', totals.andamento],
-      ['concluidos', 'Concluidos', totals.concluidos],
-      ['cancelados', 'Cancelados', totals.cancelados],
-    ],
-    [totals.andamento, totals.cancelados, totals.concluidos, totals.todos]
-  )
-
-  const avisarEmBreve = useCallback((title, message) => {
-    if (typeof onToast === 'function') {
-      onToast({ type: 'info', title, message })
-    }
-  }, [onToast])
-
-  const abrirDetalhes = useCallback((pedido) => {
-    const requestId = String(pedido?.id || '').trim()
-    if (!requestId || openRequestLockRef.current) return
-    openRequestLockRef.current = requestId
-    window.setTimeout(() => {
-      if (openRequestLockRef.current === requestId) openRequestLockRef.current = ''
-    }, 1200)
-    if (pedido?.privateRequest) {
-      const statusKey = getStatusKey(pedido)
-      if (statusKey === 'aceito' || statusKey === 'concluido') {
-        onAbrirChat?.(pedido)
-        return
-      }
-      avisarEmBreve(
-        pedido?.status === 'recusado' ? 'Pedido recusado' : 'Pedido enviado',
-        pedido?.status === 'recusado'
-          ? 'Esse profissional recusou a solicitação. Você pode procurar outro perfil.'
-          : 'O profissional recebeu sua solicitação e ainda vai responder.'
-      )
-      return
-    }
-    if (getStatusKey(pedido) !== 'aberto') {
-      onAbrirChat?.(pedido)
-      return
-    }
+  function savePosition(nextTab = tab, nextSearch = search, nextScroll = scrollRef.current?.scrollTop || 0) {
     try {
-      if (process.env.NODE_ENV !== 'production') console.time('open-card')
-      sessionStorage.setItem(
-        CLIENTE_LIST_STATE_KEY,
-        JSON.stringify({
-          modoApp: 'cliente',
-          clientePainelBaixo: 'meusPedidos',
-          scrollY: window.scrollY || document.documentElement.scrollTop || 0,
-          ts: Date.now(),
-        })
-      )
+      window.sessionStorage.setItem(storageKey, JSON.stringify({ tab: nextTab, search: nextSearch, scroll: nextScroll, savedAt: Date.now() }))
     } catch {}
-    router.push(`/pedido/${encodeURIComponent(requestId)}?voltar=cliente`)
-    if (process.env.NODE_ENV !== 'production') {
-      window.requestAnimationFrame(() => console.timeEnd('open-card'))
+  }
+
+  useEffect(() => {
+    if (!rows.length || restored.current || selected) return
+    const scroller = scrollRef.current
+    const frame = window.requestAnimationFrame(() => {
+      if (!scroller) return
+      scroller.scrollTop = scrollTop.current
+      restored.current = scroller.scrollTop >= scrollTop.current - 1
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [rows.length, selected])
+
+  const selectedPath = focused ? orderQuery(focused) : ''
+  useEffect(() => {
+    if (!selectedPath) return
+    const controller = new AbortController()
+    const frame = window.requestAnimationFrame(() => detailsTitle.current?.focus())
+    fetchAccountData(meuId, selectedPath, { signal: controller.signal })
+      .then((data) => {
+        if (!controller.signal.aborted) setDetail({ key: selectedKey, data })
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setDetail({ key: selectedKey, error: true })
+      })
+    return () => {
+      window.cancelAnimationFrame(frame)
+      controller.abort()
+      trackingRequest.current?.abort()
+      trackingRequest.current = null
     }
-  }, [avisarEmBreve, onAbrirChat, router])
+  }, [meuId, selectedKey, selectedPath])
 
-  return (
-    <section className="mx-auto w-full max-w-[1440px] overflow-hidden rounded-[22px] border border-slate-200 bg-white text-slate-950 shadow-[0_18px_60px_rgba(15,23,42,0.08)] md:rounded-[28px]">
-      <div className="sticky top-0 z-10 border-b border-slate-100 bg-white/96 px-4 py-4 backdrop-blur md:px-6 md:py-5">
-        <div className="flex items-center justify-between gap-4">
-          <div>
-            <p className="text-[10px] font-black uppercase tracking-[0.22em] text-blue-600">Meus pedidos</p>
-            <h2 className="mt-1 text-2xl font-black leading-none text-slate-950 md:text-3xl">Meus pedidos</h2>
-          </div>
+  function applyFilters(nextTab, nextSearch) {
+    setTab(nextTab)
+    setSearch(nextSearch)
+    scrollTop.current = 0
+    if (scrollRef.current) scrollRef.current.scrollTop = 0
+    savePosition(nextTab, nextSearch, 0)
+  }
 
-          <div className="rounded-2xl border border-blue-100 bg-blue-50 px-4 py-3 text-center shadow-sm">
-            <div className="text-2xl font-black leading-none text-blue-700">{sourcesLoading && !meusPedidos.length ? '…' : totals.todos}</div>
-            <div className="mt-1 text-[10px] font-black uppercase tracking-[0.12em] text-blue-700">total</div>
-          </div>
+  function openDetails(row) {
+    scrollTop.current = scrollRef.current?.scrollTop || 0
+    savePosition()
+    returnFocus.current = 'my-order-details-' + clientOrderKey(row)
+    setDetail(null)
+    setTracking(null)
+    setSelected(row)
+  }
+
+  function closeDetails() {
+    setSelected(null)
+    window.requestAnimationFrame(() => {
+      if (scrollRef.current) scrollRef.current.scrollTop = scrollTop.current
+      document.getElementById(returnFocus.current)?.focus({ preventScroll: true })
+    })
+  }
+
+  function openChat(row) {
+    savePosition(tab, search, selected ? scrollTop.current : scrollRef.current?.scrollTop)
+    onAbrirChat?.(row)
+  }
+
+  async function openTracking(row) {
+    if (trackingRequest.current || !row.canTrack) return
+    const controller = new AbortController()
+    trackingRequest.current = controller
+    setTracking({ busy: true })
+    try {
+      const locations = await fetchAccountData(meuId, orderQuery(row, true), { signal: controller.signal })
+      if (!controller.signal.aborted) {
+        setTracking(null)
+        onVerMapa?.(row, locations)
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) setTracking({ message: error.message === 'order_tracking_privacy'
+        ? 'O acompanhamento está desativado nas preferências de privacidade deste atendimento.'
+        : 'O acompanhamento no mapa não está disponível neste momento.' })
+    } finally {
+      if (trackingRequest.current === controller) trackingRequest.current = null
+    }
+  }
+
+  return <section data-my-orders="true" className="flex h-full min-h-0 w-full flex-col bg-white text-slate-950" aria-labelledby="my-orders-title">
+    <header className="shrink-0 border-b border-slate-200 bg-white px-3 pt-[max(.5rem,env(safe-area-inset-top))] sm:px-5">
+      <div className="mx-auto max-w-3xl">
+        <div className="flex min-h-12 items-center justify-between gap-2">
+          <h2 id="my-orders-title" className="border-l-[3px] border-[#ffd21a] pl-2 text-lg font-black leading-tight text-blue-950">Meus pedidos</h2>
+          <button type="button" aria-label="Fechar" className={actionClass} onClick={() => {
+            savePosition(tab, search, selected ? scrollTop.current : scrollRef.current?.scrollTop)
+            onClose?.()
+          }}><AccountIcon name="close" /></button>
         </div>
+        {!focused ? <>
+          <form role="search" className="flex items-center gap-1 pb-1" onSubmit={(event) => {
+            event.preventDefault()
+            applyFilters(tab, typed.trim())
+          }}>
+            <input type="search" aria-label="Buscar pedidos" placeholder="Título, categoria ou profissional" value={typed} maxLength={80}
+              onChange={(event) => setTyped(event.target.value)}
+              className="min-h-11 min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 text-base outline-none focus:border-blue-700" />
+            <button type="submit" className={actionClass}>Buscar</button>
+          </form>
+          <div className="grid grid-cols-3" aria-label="Status dos pedidos">
+            {CLIENT_ORDER_TABS.map(([id, label]) => (
+              <button key={id} type="button" aria-pressed={tab === id} onClick={() => applyFilters(id, search)}
+                className={`min-h-11 border-b-2 px-1 text-sm font-bold focus-visible:outline-2 focus-visible:outline-blue-700 ${tab === id ? 'border-blue-700 text-blue-800' : 'border-transparent text-slate-600'}`}>
+                {label}
+              </button>
+            ))}
+          </div>
+        </> : null}
+      </div>
+    </header>
 
-        <div className="mt-4 flex gap-2 overflow-x-auto pb-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {filtros.map(([id, label, count]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setFiltro(id)}
-              className={[
-                'shrink-0 rounded-xl px-4 py-2.5 text-[11px] font-black transition active:scale-[0.97] md:min-w-[132px] md:text-xs',
-                filtro === id
-                  ? 'bg-blue-600 text-white shadow-[0_12px_28px_rgba(37,99,235,0.22)]'
-                  : 'border border-slate-200 bg-white text-slate-600 hover:bg-blue-50',
-              ].join(' ')}
-            >
-              {label}
-              <span className={filtro === id ? 'ml-1 text-white/75' : 'ml-1 text-slate-500'}>{count}</span>
+    <div ref={scrollRef} data-my-orders-scroll="true" className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-5">
+      <div className="mx-auto max-w-3xl">
+        {focused ? <section data-order-details={focused.id} aria-labelledby={detailHeading} className="pt-2">
+          <button type="button" onClick={closeDetails} className={actionClass}><AccountIcon name="back" className="size-4" />Voltar aos pedidos</button>
+          <h3 id={detailHeading} tabIndex={-1} ref={detailsTitle} className="sr-only">Detalhes do pedido</h3>
+          <div className="border-y border-slate-100 py-3">
+            <OrderHeading row={focused} />
+            <div className="mt-2"><Badge status={focused.status} /></div>
+            <OrderProgress status={focused.status} />
+            {focused.price.label ? <p className="mt-2 text-xs text-slate-600">Pagamento · sem confirmação no app</p> : null}
+            {detailData?.data?.description ? <p className="mt-3 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-700">{detailData.data.description}</p> : null}
+            {!detailData ? <p role="status" className="mt-3 text-sm text-slate-600">Consultando detalhes…</p> : null}
+            {detailData?.error ? <p role="alert" className="mt-3 text-sm text-slate-700">Os detalhes adicionais não puderam ser carregados.</p> : null}
+          </div>
+          <div className="mt-1 flex flex-wrap gap-x-1">
+            {focused.canChat ? <button type="button" className={actionClass} onClick={() => openChat(focused)}><AccountIcon name="chat" className="size-[18px]" />{focused.status === 'aguardando_confirmacao' ? 'Confirmar no chat' : 'Abrir conversa'}</button> : null}
+            {focused.kind === 'pedido' && focused.status === 'aberto' ? <button type="button" className={actionClass} onClick={() => {
+              savePosition(tab, search, scrollTop.current)
+              onAbrirPedido?.(focused)
+            }}>Abrir pedido</button> : null}
+            {focused.canRate ? <button type="button" className={actionClass} onClick={() => openChat(focused)}><AccountIcon name="star" className="size-[18px]" />Avaliar no chat</button> : null}
+            {focused.canTrack ? <button type="button" disabled={tracking?.busy} className={actionClass} onClick={() => openTracking(focused)}>
+              <AccountIcon name="pin" className="size-[18px]" />{tracking?.busy ? 'Consultando…' : 'Acompanhar no mapa'}
+            </button> : null}
+            {focused.kind === 'pedido' && focused.canChat && focused.status !== 'cancelado' && detailData?.data?.professionalId ? (
+              <button type="button" className={actionClass} onClick={() => onProblemaServico?.({
+                id: focused.id, titulo: focused.title, criador: { id: meuId }, aceite: { id: detailData.data.professionalId },
+              })}><AccountIcon name="flag" className="size-[18px]" />Relatar problema</button>
+            ) : null}
+          </div>
+          {tracking?.message ? <p role="status" className="py-2 text-sm text-slate-700">{tracking.message}</p> : null}
+          {focused.status === 'cancelado' && focused.canChat ? <p className="py-2 text-xs text-slate-600">A conversa está disponível para consulta.</p> : null}
+        </section> : <>
+          {!authorized ? <p className="py-4 text-sm text-slate-600">Entre na sua conta para ver seus pedidos.</p> : null}
+          {history?.error ? <div role="alert" className="flex items-center justify-between gap-2 border-b border-slate-100 py-1 text-sm text-slate-700">
+            <p>Não foi possível consultar o histórico.</p><button type="button" className={actionClass} onClick={history.error === 'page' ? more : retry}>Tentar de novo</button>
+          </div> : null}
+          {loading && !rows.length ? <ListPanelSkeleton label="Carregando seus pedidos" rows={3} showHeader={false} /> : null}
+          {!loading && authorized && !rows.length && !history?.error && history ? (
+            <p role="status" className="py-4 text-sm text-slate-600">{history.cursor ? 'Nenhum resultado nesta página.'
+              : search ? 'Nenhum pedido encontrado para esta busca.' : 'Nenhum pedido neste histórico.'}</p>
+          ) : null}
+          {rows.length > 0 && !history?.cursor ? <p className="border-b border-slate-100 py-2 text-xs font-semibold text-slate-600">
+            {rows.length} {rows.length === 1 ? 'pedido exibido' : 'pedidos exibidos'}
+          </p> : null}
+          {rows.length ? <ul data-order-list="true" className="divide-y divide-slate-100">
+            {rows.map((row) => <li key={clientOrderKey(row)} data-order-row={row.id} className="py-3">
+              <OrderHeading row={row} />
+              <div className="mt-2 flex flex-wrap items-center gap-2"><Badge status={row.status} /></div>
+              {tab === 'ativos' ? <OrderProgress status={row.status} /> : null}
+              <div className="mt-1 flex flex-wrap gap-x-1">
+                <button type="button" id={'my-order-details-' + clientOrderKey(row)} className={actionClass} onClick={() => openDetails(row)}>Ver detalhes</button>
+                {row.canChat ? <button type="button" className={actionClass} onClick={() => openChat(row)}
+                  onPointerEnter={() => onPreloadChat?.(row)} onPointerDown={() => onPreloadChat?.(row)} onFocus={() => onPreloadChat?.(row)}>
+                  <AccountIcon name="chat" className="size-4" />Abrir conversa
+                </button> : null}
+              </div>
+            </li>)}
+          </ul> : null}
+          {history?.cursor && !history.error ? (
+            <button type="button" className={actionClass} onClick={more} disabled={history.loadingMore}>
+              {history.loadingMore ? 'Carregando…' : search ? 'Buscar em pedidos mais antigos' : 'Carregar mais pedidos'}
             </button>
-          ))}
-        </div>
+          ) : null}
+        </>}
       </div>
-
-      <div className="space-y-4 p-4 md:p-6">
-        <div className="grid gap-3 md:grid-cols-3">
-          <SummaryCard icon="folder" value={sourcesLoading && !meusPedidos.length ? '…' : totals.abertos} title="Abertos" subtitle="Pedidos aguardando profissionais" tone="blue" />
-          <SummaryCard icon="clock" value={sourcesLoading && !meusPedidos.length ? '…' : totals.andamento} title="Em andamento" subtitle="Profissional ja aceitou" tone="amber" />
-          <SummaryCard icon="check" value={sourcesLoading && !meusPedidos.length ? '…' : totals.concluidos} title="Finalizados" subtitle="Servicos concluidos" tone="emerald" />
-        </div>
-
-        {sourceError ? (
-          <div role="alert" className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-bold text-amber-800">
-            {sourceError}
-          </div>
-        ) : null}
-
-        {sourcesLoading && pedidosFiltrados.length === 0 ? (
-          <ListPanelSkeleton label="Carregando seus pedidos" rows={3} showHeader={false} />
-        ) : meusPedidos.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-4 text-sm font-bold text-slate-500">
-            Voce ainda nao criou pedidos.
-          </div>
-        ) : pedidosFiltrados.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-4 text-sm font-bold text-slate-500">
-            Nenhum pedido nesse status.
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {pedidosFiltrados.map((pedido, index) => {
-              const meta = getStatusMeta(pedido)
-              const price = attendancePricePresentation(pedido)
-              const criadoEm = pedido?.criadoEm || pedido?.createdAt || pedido?.atualizadoEm
-              const statusKey = getStatusKey(pedido)
-              const localOk = pedido?.local?.lat != null && pedido?.local?.lng != null
-              const podeAbrirChat = !!pedido?.aceite?.id || statusKey === 'aceito' || statusKey === 'aguardando_confirmacao' || statusKey === 'concluido'
-              const podeConcluir = statusKey === 'aguardando_confirmacao' && String(pedido?.criador?.id || '') === String(meuId || '')
-              const podeAvaliar = statusKey === 'concluido' && !pedido?.avaliacao
-              const podeRelatar = statusKey === 'aceito' || statusKey === 'aguardando_confirmacao' || statusKey === 'concluido'
-              const podeImpulsionar = COMMERCIAL_HIGHLIGHTS_UI_ENABLED && canBoostPedido(pedido, meuId)
-
-              return (
-                <motion.article
-                  key={pedido.id || index}
-                  initial={{ opacity: 0, y: 12 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.25, delay: index * 0.025, ease: 'easeOut' }}
-                  className="overflow-hidden rounded-[18px] border border-slate-200 bg-white p-3 shadow-[0_12px_34px_rgba(15,23,42,0.07)] md:rounded-[22px] md:p-4"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[9px] font-black uppercase tracking-[0.08em] ${meta.pill}`}>
-                          <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
-                          {meta.label}
-                        </span>
-                        <span className="text-[11px] font-bold text-slate-500">{formatTempo(criadoEm)}</span>
-                      </div>
-
-                      <h3 className="mt-3 line-clamp-2 break-words text-base font-black leading-tight text-slate-950 md:text-lg">
-                        {pedido?.titulo || 'Pedido sem titulo'}
-                      </h3>
-
-                      <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-semibold text-slate-500 md:text-xs">
-                        <span>{getCategoria(pedido)}</span>
-                        <span className="h-1 w-1 rounded-full bg-slate-300" aria-hidden="true" />
-                        <span>{getDistancia(pedido)}</span>
-                        {formatData(criadoEm) ? (
-                          <>
-                            <span className="h-1 w-1 rounded-full bg-slate-300" aria-hidden="true" />
-                            <span>{formatData(criadoEm)}</span>
-                          </>
-                        ) : null}
-                      </div>
-
-                      <p className="mt-3 line-clamp-1 text-[12px] font-black text-slate-800">{meta.next}</p>
-                    </div>
-
-                    <div className="max-w-[42%] shrink-0 text-right">
-                      <div className="text-[10px] font-semibold text-slate-500">{price.label}</div>
-                      <div className={`break-words text-base font-black leading-tight md:text-xl ${meta.value}`}>{price.value}</div>
-                      {pedido?.aceite?.nome ? (
-                        <div className="mt-3 max-w-[110px] truncate text-[11px] font-bold text-slate-500">{pedido.aceite.nome}</div>
-                      ) : null}
-                    </div>
-                  </div>
-
-                  <div className="mt-3 grid grid-cols-[1fr_42px] gap-2 md:grid-cols-[1fr_46px]">
-                    <button
-                      type="button"
-                      onClick={() => abrirDetalhes(pedido)}
-                      onPointerEnter={podeAbrirChat ? () => onPreloadChat?.(pedido) : undefined}
-                      onPointerDown={podeAbrirChat ? () => onPreloadChat?.(pedido) : undefined}
-                      onFocus={podeAbrirChat ? () => onPreloadChat?.(pedido) : undefined}
-                      className="h-10 rounded-xl border border-blue-100 bg-blue-50/65 px-3 text-left text-xs font-black text-blue-700 transition hover:bg-blue-50 active:scale-[0.99] md:h-11"
-                    >
-                      Ver detalhes
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (podeAbrirChat) onAbrirChat?.(pedido)
-                        else avisarEmBreve('Chat liberado apos aceite', 'Quando alguem aceitar o pedido, a conversa aparece aqui.')
-                      }}
-                      onPointerEnter={podeAbrirChat ? () => onPreloadChat?.(pedido) : undefined}
-                      onPointerDown={podeAbrirChat ? () => onPreloadChat?.(pedido) : undefined}
-                      onFocus={podeAbrirChat ? () => onPreloadChat?.(pedido) : undefined}
-                      className={[
-                        'grid h-10 place-items-center rounded-xl border transition active:scale-[0.97] md:h-11',
-                        podeAbrirChat
-                          ? 'border-blue-100 bg-white text-blue-700 hover:bg-blue-50'
-                          : 'border-slate-200 bg-slate-50 text-slate-400',
-                      ].join(' ')}
-                      aria-label="Abrir conversa"
-                    >
-                      <ChatIcon />
-                    </button>
-                  </div>
-
-                  {(podeImpulsionar || podeConcluir || podeAvaliar || podeRelatar || localOk) ? (
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      {podeImpulsionar ? (
-                        <button
-                          type="button"
-                          onClick={() => onBoostPedido?.(pedido)}
-                          className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-black text-amber-700 transition active:scale-[0.98]"
-                        >
-                          Impulsionar pedido
-                        </button>
-                      ) : null}
-
-                      {podeConcluir ? (
-                        <button
-                          type="button"
-                          onClick={() => onConfirmarServicoFeito?.(pedido)}
-                          onPointerEnter={() => onPreloadChat?.(pedido)}
-                          onPointerDown={() => onPreloadChat?.(pedido)}
-                          onFocus={() => onPreloadChat?.(pedido)}
-                          className="rounded-xl bg-emerald-600 px-3 py-2 text-[11px] font-black text-white transition active:scale-[0.98]"
-                        >
-                          Confirmar no chat
-                        </button>
-                      ) : null}
-
-                      {podeAvaliar ? (
-                        <button
-                          type="button"
-                          onClick={() => onAvaliarServico?.(pedido)}
-                          className="rounded-xl bg-blue-600 px-3 py-2 text-[11px] font-black text-white transition active:scale-[0.98]"
-                        >
-                          Avaliar
-                        </button>
-                      ) : null}
-
-                      {localOk ? (
-                        <button
-                          type="button"
-                          onClick={() => onVerMapa?.(pedido)}
-                          className="rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-[11px] font-black text-blue-700 transition active:scale-[0.98]"
-                        >
-                          Mapa
-                        </button>
-                      ) : null}
-
-                      {podeRelatar ? (
-                        <button
-                          type="button"
-                          onClick={() => onProblemaServico?.(pedido)}
-                          className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[11px] font-black text-red-600 transition active:scale-[0.98]"
-                        >
-                          Problema
-                        </button>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </motion.article>
-              )
-            })}
-          </div>
-        )}
-      </div>
-    </section>
-  )
+    </div>
+  </section>
 }

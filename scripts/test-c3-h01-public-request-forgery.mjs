@@ -280,11 +280,12 @@ assert.doesNotMatch(atendimento, /publicRequests\//, 'UI não cria disputa de au
 
 const publicListenerAt = pedidoPage.indexOf('`publicRequests/${pedidoId}`')
 const privateGateAt = pedidoPage.indexOf('if (!pedidoId || !canReadPrivatePedido) return undefined')
-const privateListenerAt = pedidoPage.indexOf('`pedidos/${pedidoId}`')
+const privateListenerAt = pedidoPage.indexOf('const offPrivate = onValue(')
 const claimGrantAt = pedidoPage.indexOf('setPrivateAccessGranted(true)')
 assert.ok(publicListenerAt >= 0 && publicListenerAt < privateGateAt, 'pré-aceite começa na projeção pública sanitizada')
 assert.ok(privateGateAt >= 0 && privateGateAt < privateListenerAt, 'listener privado fica atrás de participação/claim')
 assert.ok(claimGrantAt > privateListenerAt, 'sucesso do claim libera explicitamente a transição privada')
-assert.match(pedidoPage, /const pedido = privatePedido \|\| publicPedido/, 'dados privados substituem a projeção somente quando autorizados')
+assert.match(pedidoPage, /getIfReadable\(ref\(database, `pedidos\/\$\{pedidoId\}`\)[\s\S]*snapshot\?\.val\(\)\?\.criador\?\.id !== user\.uid[\s\S]*setConfirmedOwner\(ownerKey\)/, 'retorno a Meus pedidos confirma autoria pela leitura privada autorizada')
+assert.match(pedidoPage, /const pedido = auth\.currentUser === user && canReadPrivatePedido && privateParticipant && privatePedido\?\.id === pedidoId\s*\? privatePedido : publicPedido/, 'dados privados só substituem a projeção para o participante da sessão e do pedido atual')
 
 console.log('H-01 estático: forja C, legado fail-closed, concorrência B/C e sigilo de localização cobertos')

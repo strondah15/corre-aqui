@@ -53,7 +53,7 @@ assert.match(profile, /delete savedProfile\.aparencia;/, 'preferência legada é
 assert.match(profile, /delete profilePublic\.aparencia;/, 'preferência legada não volta a ser gravada pelo salvamento geral')
 
 assert.match(modeGate, /bg-\[#f7fbff\]/, 'a escolha de modo mantém sua composição clara')
-assert.match(communication, /from-white/, 'a Central de Comunicação mantém superfícies claras')
+assert.match(communication, /bg-white text-slate-950/, 'a Central de Comunicação mantém superfícies claras')
 assert.match(portfolio, /bg-slate-50/, 'o Portfólio 2.0 mantém sua superfície clara')
 assert.match(notFound, /bg-\[linear-gradient\(180deg,#e7f6ff/, 'a rota 404 também possui superfície clara própria')
 assert.doesNotMatch(notFound, /dark:/, 'a rota 404 não herda o modo escuro padrão do framework')

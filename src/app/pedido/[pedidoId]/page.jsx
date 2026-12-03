@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { useParams, useRouter, useSearchParams } from 'next/navigation'
 import { onAuthStateChanged } from 'firebase/auth'
-import { get, onValue, ref, serverTimestamp, update } from '@/lib/firebaseDebug'
+import { get, getIfReadable, onValue, ref, serverTimestamp, update } from '@/lib/firebaseDebug'
 import { getCategoryById } from '@/constants/categories'
 import { auth, database } from '@/lib/firebase'
 import { isOnlineRecente } from '@/lib/presence'
@@ -284,6 +284,7 @@ function PedidoDetalhe() {
   const searchParams = useSearchParams()
   const pedidoId = String(params?.pedidoId || '')
   const voltar = normalizeChatOrigin(searchParams.get('voltar'), 'corre')
+  const fromMyOrders = searchParams.get('meusPedidos') === '1'
   const acceptLockRef = useRef('')
   const navigationLockRef = useRef('')
   const chatPrefetchesRef = useRef(new Set())
@@ -295,6 +296,7 @@ function PedidoDetalhe() {
   const [publicPedido, setPublicPedido] = useState(null)
   const [privatePedido, setPrivatePedido] = useState(null)
   const [privateAccessGranted, setPrivateAccessGranted] = useState(false)
+  const [confirmedOwner, setConfirmedOwner] = useState('')
   const [loading, setLoading] = useState(true)
   const [aceitando, setAceitando] = useState(false)
   const [erro, setErro] = useState('')
@@ -339,24 +341,48 @@ function PedidoDetalhe() {
 
   const publicCreatorId = String(publicPedido?.criador?.id || '')
   const publicAcceptedId = String(publicPedido?.aceite?.id || '')
+  const ownerKey = user?.uid + ':' + pedidoId
+  useEffect(() => {
+    if (!fromMyOrders || !pedidoId || !user || auth.currentUser !== user || publicCreatorId === user.uid) return
+    let closed = false
+    getIfReadable(ref(database, `pedidos/${pedidoId}`), { source: 'MeusPedidos/detalhe-proprietario' })
+      .then((snapshot) => {
+        if (closed || auth.currentUser !== user || snapshot?.val()?.criador?.id !== user.uid) return
+        setPrivatePedido({ ...snapshot.val(), id: pedidoId, _private: true })
+        setConfirmedOwner(ownerKey)
+      }).catch(() => {})
+    return () => { closed = true }
+  }, [fromMyOrders, ownerKey, pedidoId, publicCreatorId, user])
+
   const canReadPrivatePedido = !!user?.uid && (
     privateAccessGranted ||
+    confirmedOwner === ownerKey ||
     publicCreatorId === String(user.uid) ||
     publicAcceptedId === String(user.uid)
   )
 
   useEffect(() => {
     if (!pedidoId || !canReadPrivatePedido) return undefined
-
+    if (!user || auth.currentUser !== user) return undefined
+    let closed = false
     const offPrivate = onValue(
       ref(database, `pedidos/${pedidoId}`),
-      (snap) => setPrivatePedido(snap.exists() ? { id: pedidoId, ...(snap.val() || {}), _private: true } : null),
-      (error) => setErro(error?.message || 'Não foi possível carregar os dados privados deste pedido.'),
+      (snap) => {
+        if (closed || auth.currentUser !== user) return
+        const record = snap.val()
+        const participant = record?.criador?.id === user.uid || record?.aceite?.id === user.uid
+        setPrivatePedido(participant ? { ...record, id: pedidoId, _private: true } : null)
+      },
+      () => {
+        if (!closed && auth.currentUser === user) setErro('Não foi possível carregar os dados privados deste pedido.')
+      },
     )
-    return () => offPrivate()
-  }, [canReadPrivatePedido, pedidoId])
+    return () => { closed = true; offPrivate() }
+  }, [canReadPrivatePedido, pedidoId, user])
 
-  const pedido = privatePedido || publicPedido
+  const privateParticipant = user?.uid && (privatePedido?.criador?.id === user.uid || privatePedido?.aceite?.id === user.uid)
+  const pedido = auth.currentUser === user && canReadPrivatePedido && privateParticipant && privatePedido?.id === pedidoId
+    ? privatePedido : publicPedido
   const price = attendancePricePresentation(pedido)
 
   useEffect(() => {

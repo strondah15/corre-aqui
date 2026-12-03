@@ -831,45 +831,6 @@ export default function ChatMensagens({
   }, [pedidoId])
 
   useEffect(() => {
-    if (!pedidoId || !meuId) return undefined
-    let cancelled = false
-    const expectedUid = String(meuId)
-
-    const markMessageNotificationsRead = async () => {
-      const roots = ['notifications', 'notificacoes']
-      const results = await Promise.allSettled(roots.map(async (rootName) => {
-        if (auth.currentUser?.uid !== expectedUid) return
-        const rootRef = ref(database, `${rootName}/${expectedUid}`)
-        const snapshot = await get(rootRef)
-        if (cancelled || auth.currentUser?.uid !== expectedUid || !snapshot.exists()) return
-
-        const updates = {}
-        Object.entries(snapshot.val() || {}).forEach(([notificationId, notification]) => {
-          const type = String(notification?.tipo || notification?.type || '').toLowerCase()
-          const sameChat = String(notification?.pedidoId || notification?.conversaId || '') === String(pedidoId)
-          if (sameChat && ['mensagem_chat', 'nova_mensagem'].includes(type) && notification?.lida !== true && notification?.read !== true) {
-            updates[`${notificationId}/lida`] = true
-            updates[`${notificationId}/read`] = true
-            updates[`${notificationId}/lidaEm`] = Date.now()
-          }
-        })
-        if (Object.keys(updates).length && auth.currentUser?.uid === expectedUid) {
-          await update(rootRef, updates)
-        }
-      }))
-
-      if (auth.currentUser?.uid === expectedUid && results.every((result) => result.status === 'rejected')) {
-        debugChatWarning('[NOTIFICATIONS] não foi possível marcar as mensagens da conversa como lidas')
-      }
-    }
-
-    void markMessageNotificationsRead()
-    return () => {
-      cancelled = true
-    }
-  }, [meuId, pedidoId])
-
-  useEffect(() => {
     return () => {
       if (agradecimentoTimerRef.current) clearTimeout(agradecimentoTimerRef.current)
     }

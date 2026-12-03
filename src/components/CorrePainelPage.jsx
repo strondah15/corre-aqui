@@ -10,13 +10,16 @@ import { reconcilePrivateRequestInbox } from '@/lib/privateRequests'
 import { normalizePublicRequest } from '@/lib/publicRequests'
 import { createChatHref, normalizeChatOrigin, prefetchChatRoute } from '@/lib/chatNavigation'
 import { ListPanelSkeleton } from '@/components/LoadingSkeletons'
+import { useNotificationFeed } from '@/components/NotificationFeedProvider'
+import { AccountIcon } from '@/components/AccountNavigation'
+import NotificationBadge from '@/components/NotificationBadge'
 
 function AgendaPanelLoading() {
   return <ListPanelSkeleton label="Carregando agenda" rows={3} />
 }
 
 function InboxPanelLoading() {
-  return <ListPanelSkeleton label="Carregando conversas" dark rows={4} />
+  return <ListPanelSkeleton label="Carregando comunicação" rows={4} />
 }
 
 function LightPanelLoading() {
@@ -61,10 +64,12 @@ export default function CorrePainelPage({ tipo = 'inbox' }) {
   const [user, setUser] = useState(null)
   const [pedidos, setPedidos] = useState([])
   const [privateRequests, setPrivateRequests] = useState([])
+  const [noticesOpen, setNoticesOpen] = useState(false)
   const [privateRequestsStatus, setPrivateRequestsStatus] = useState({ contextKey: '', loading: false, error: '' })
   const navigationLockRef = useRef('')
   const chatPrefetchesRef = useRef(new Set())
   const uid = user?.uid || ''
+  const { feed } = useNotificationFeed(uid)
   const focusRequestId = String(searchParams.get('requestId') || '').trim()
   const privateRequestsContextKey = uid && tipo === 'agenda' ? `${uid}:agenda` : ''
   const privateRequestsLoading = Boolean(privateRequestsContextKey)
@@ -76,6 +81,7 @@ export default function CorrePainelPage({ tipo = 'inbox' }) {
   useEffect(() => {
     navigationLockRef.current = ''
     chatPrefetchesRef.current.clear()
+    setNoticesOpen(false)
   }, [uid])
 
   useEffect(() => {
@@ -181,30 +187,26 @@ export default function CorrePainelPage({ tipo = 'inbox' }) {
     return prefetchChatRoute(router, chatPrefetchesRef.current, pedidoId, origin)
   }
 
-  const abrirAcaoNotificacao = (screen, notificacao = {}) => {
-    const action = notificacao?.action || {}
-    const destino = String(screen || action?.screen || '').toLowerCase()
-    const id = action?.id || notificacao?.privateRequestId || notificacao?.pedidoId || notificacao?.conversaId
-
-    if (destino === 'chat' && id) {
+  const abrirAcaoNotificacao = ({ screen, id }) => {
+    setNoticesOpen(false)
+    if (screen === 'chat' && id) {
       abrirChat({ id })
       return
     }
-    if ((destino === 'abrir_pedido' || destino === 'pedido' || destino === 'pedidodetails' || destino === 'pedido_details') && id) {
+    if (screen === 'pedido' && id) {
       navigateOnce(`/pedido/${encodeURIComponent(String(id))}?voltar=${normalizeChatOrigin(tipo, 'corre')}`)
       return
     }
-    if (destino === 'agenda' || destino === 'privaterequestdetails') {
-      navigateOnce(id ? `/corre/agenda?requestId=${encodeURIComponent(String(id))}` : '/corre/agenda', { replace: true })
+    if (screen === 'agenda' || screen === 'privateRequestDetails') {
+      navigateOnce(id ? `/corre/agenda?requestId=${encodeURIComponent(String(id))}` : '/corre/agenda')
       return
     }
-    if (destino === 'myorders') {
-      navigateOnce('/cliente', { replace: true })
-      return
+    if (screen === 'myorders') {
+      navigateOnce(id ? createChatHref(id, normalizeChatOrigin(tipo, 'corre'), { detalhes: true }) : '/cliente?painel=meusPedidos')
     }
-    if (destino === 'portfolio') {
-      navigateOnce('/cliente', { replace: true })
-    }
+    if (screen === 'professionalReviews') navigateOnce('/corre?painel=avaliacoes')
+    if (screen === 'subscriptions') navigateOnce('/corre?painel=assinaturas')
+    if (screen === 'portfolio') navigateOnce('/cliente')
   }
 
   const voltarCorre = () => {
@@ -241,14 +243,25 @@ export default function CorrePainelPage({ tipo = 'inbox' }) {
                 {meta.subtitle}
               </p>
             </div>
+            {tipo === 'agenda' ? (
+              <button type="button" aria-label="Notificações" data-notification-bell onClick={() => setNoticesOpen(true)}
+                className="relative grid size-11 shrink-0 place-items-center rounded-2xl bg-white text-blue-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">
+                <AccountIcon name="bell" />
+                <NotificationBadge count={feed.unreadCount} floating />
+              </button>
+            ) : null}
           </div>
         </header>
       </div>
 
       <div className={['relative -mt-5 rounded-t-[34px] bg-white px-3 pt-5 shadow-[0_-18px_60px_rgba(15,23,42,0.10)] md:-mt-7 md:rounded-t-[44px] md:px-6 md:pt-7', tipo === 'agenda' ? 'flex min-h-0 flex-1 flex-col pb-2' : 'pb-[calc(env(safe-area-inset-bottom)+1.5rem)]'].join(' ')}>
         <section className={['mx-auto w-full max-w-5xl', tipo === 'agenda' ? 'min-h-0 flex-1' : ''].join(' ')}>
-          {tipo === 'inbox' ? (
+          {tipo === 'inbox' || noticesOpen ? (
             <CorreCommunicationCenter
+              key={uid}
+              meuId={uid}
+              initialTab={noticesOpen ? 'notices' : 'conversations'}
+              onClose={noticesOpen ? () => setNoticesOpen(false) : undefined}
               conversations={(
                 <ListaConversas
                   key={`conversations:${uid}`}
@@ -258,18 +271,7 @@ export default function CorrePainelPage({ tipo = 'inbox' }) {
                 />
               )}
               notices={(
-                <CentralNotificacoes
-                  key={`notifications:${uid}`}
-                  meuId={uid}
-                  corres={meusPedidos}
-                  onAbrirChat={abrirChat}
-                  onAbrirPedido={(pedido) => {
-                    const id = pedido?.id || pedido?.pedidoId
-                    if (id) navigateOnce(`/pedido/${encodeURIComponent(String(id))}?voltar=inbox`)
-                    else voltarCorre()
-                  }}
-                  onAction={abrirAcaoNotificacao}
-                />
+                <CentralNotificacoes meuId={uid} onNavigate={abrirAcaoNotificacao} />
               )}
             />
           ) : null}

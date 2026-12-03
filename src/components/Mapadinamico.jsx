@@ -66,7 +66,8 @@ import { summarizeAttendanceEarnings } from '@/lib/attendanceEarnings'
 import { formatServicePriceCents } from '@/lib/servicePricing'
 import { useActiveAttendancePricing, useAttendanceEarnings } from '@/hooks/useAttendancePricing'
 import { useNotificationFeed } from '@/components/NotificationFeedProvider'
-import { AccountProfileMenu } from '@/components/AccountNavigation'
+import NotificationBadge from '@/components/NotificationBadge'
+import { AccountIcon, AccountProfileMenu } from '@/components/AccountNavigation'
 import { acceptsImmediateWork } from '@/lib/accountPreferences'
 import { canStartWorkNow } from '@/lib/professionalAvailability'
 import { classifyPublicOrderArea, ORDER_AREA_LABELS, ORDER_AREA_PRIORITY, publicOrderPosition } from '@/lib/serviceGeography'
@@ -96,7 +97,7 @@ function AgendaPanelLoading() {
 }
 
 function InboxPanelLoading() {
-  return <ListPanelSkeleton label="Carregando conversas" dark rows={4} />
+  return <ListPanelSkeleton label="Carregando comunicação" rows={4} />
 }
 
 function OrdersPanelLoading() {
@@ -1429,8 +1430,9 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
     : ''
 
   const [unreadInbox, setUnreadInbox] = useState(0)
-  const [notificacoesNaoLidas, setNotificacoesNaoLidas] = useState(0)
   const { feed: notificationFeed, observeOpenOrders } = useNotificationFeed(meuId)
+  const notificacoesNaoLidas = notificationFeed.unreadCount
+  const [correNoticesOpen, setCorreNoticesOpen] = useState(false)
   const [agendaPendentes, setAgendaPendentes] = useState(0)
   const [agendaConfirmados, setAgendaConfirmados] = useState(0)
   const [agendaRecusados, setAgendaRecusados] = useState(0)
@@ -1608,6 +1610,26 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
   const abrirCriacaoCliente = useCallback(() => setOpenIA(true), [])
   const abrirMapaCliente = useCallback(() => setOpenMapaAoVivo(true), [])
   const abrirNotificacoesCliente = useCallback(() => setClientePainelBaixo('notificacoes'), [])
+  const abrirNotificacoesCorre = () => {
+    if (tab === 'inbox') setCorreCommunicationTab('notices')
+    else setCorreNoticesOpen(true)
+  }
+
+  useEffect(() => {
+    if (!meuId) return
+    const url = new URL(window.location.href)
+    const painel = url.searchParams.get('painel')
+    if (painel === 'meusPedidos') {
+      setModoApp('cliente')
+      setClientePainelBaixo('meusPedidos')
+    } else if (painel === 'assinaturas' || painel === 'avaliacoes') {
+      setPerfilInitialTab(painel === 'assinaturas' ? 'assinaturas' : 'profissional')
+      setPerfilInitialProfSection(painel === 'avaliacoes' ? 'avaliacoes' : '')
+      setOpenPerfil(true)
+    } else return
+    url.searchParams.delete('painel')
+    window.history.replaceState(window.history.state, '', url)
+  }, [meuId])
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined
@@ -1681,21 +1703,6 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
     } catch {}
   }, [openPerfil, meuId, meuUserProfile, usersObj])
 
-  useEffect(() => {
-    const merged = new Map()
-    if (notificationFeed.uid && notificationFeed.preferences?.enabled !== false) {
-      for (const [id, item] of [...notificationFeed.legacy.slice(-20), ...notificationFeed.modern.slice(-20)]) {
-        if (!item || typeof item !== 'object') continue
-        const key = item.eventId || item.id || id
-        merged.set(key, merged.get(key) || item.lida === true || item.read === true)
-      }
-    }
-    const unreadCount = Array.from(merged.values()).filter((read) => !read).length
-    setNotificacoesNaoLidas(unreadCount)
-    if (unreadCount) navigator.setAppBadge?.(unreadCount).catch?.(() => {})
-    else navigator.clearAppBadge?.().catch?.(() => {})
-  }, [notificationFeed])
-
   /* =======================
      modoApp (prioriza initialMode)
   ======================= */
@@ -1754,7 +1761,8 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
       off = onAuthStateChanged(auth, (u) => {
         setAuthReady(true)
         setUnreadInbox(0)
-        setNotificacoesNaoLidas(0)
+        setCorreNoticesOpen(false)
+        setClientePainelBaixo((previous) => previous === 'conversas' || previous === 'notificacoes' ? '' : previous)
         setPrivateRequests([])
         setPedidosParticipantes([])
         setAgendaPendentes(0)
@@ -3616,37 +3624,44 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
     }
   }, [boostPedidoModal])
 
-  const abrirAcaoNotificacao = useCallback((screen, notificacao = {}) => {
-    const action = notificacao?.action || {}
-    const destino = String(screen || action?.screen || '').toLowerCase()
-    const id = action?.id || notificacao?.privateRequestId || notificacao?.pedidoId || notificacao?.conversaId || notificacao?.servicoId
+  const abrirAcaoNotificacao = useCallback(({ screen, id }, notificacao = {}) => {
+    setCorreNoticesOpen(false)
+    setClientePainelBaixo((previous) => previous === 'conversas' || previous === 'notificacoes' ? '' : previous)
 
-    if ((destino === 'abrir_pedido' || destino === 'pedido' || destino === 'pedidodetails' || destino === 'pedido_details') && id) {
+    if (screen === 'pedido' && id) {
       const origin = getChatOriginFromContext({ mode: modoApp, tab, fallback: modoApp })
+      saveListState(true)
       navigateOnce(`/pedido/${encodeURIComponent(String(id))}?voltar=${origin}`)
       return
     }
 
-    if (destino === 'chat' && id) {
+    if (screen === 'chat' && id) {
       abrirChatFocado({ id, titulo: notificacao?.titulo || 'Conversa do pedido' })
       return
     }
 
-    if (destino === 'agenda' || destino === 'privaterequestdetails') {
+    if (screen === 'agenda' || screen === 'privateRequestDetails') {
       const href = id
         ? `/corre/agenda?requestId=${encodeURIComponent(String(id))}`
         : '/corre/agenda'
-      navigateOnce(href, { replace: true })
+      saveListState(true)
+      navigateOnce(href)
       return
     }
 
-    if (destino === 'myorders') {
+    if (screen === 'myorders') {
+      if (id) {
+        const origin = getChatOriginFromContext({ mode: modoApp, tab, fallback: modoApp })
+        saveListState(true)
+        navigateOnce(createChatHref(id, origin, { detalhes: true }))
+        return
+      }
       setModoApp('cliente')
       setClientePainelBaixo('meusPedidos')
       return
     }
 
-    if (destino === 'professionalreviews') {
+    if (screen === 'professionalReviews') {
       setModoApp('corre')
       setClientePainelBaixo('')
       setTab('corre')
@@ -3657,7 +3672,15 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
       return
     }
 
-    if (destino === 'portfolio') {
+    if (screen === 'subscriptions') {
+      setPerfilInitialTab('assinaturas')
+      setPerfilInitialProfSection('')
+      setOpenProfileMenu(false)
+      setOpenPerfil(true)
+      return
+    }
+
+    if (screen === 'portfolio') {
       setModoApp('cliente')
       setClientePainelBaixo('')
       showToast({
@@ -3666,7 +3689,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
         message: 'Abra um perfil ou servico do portfolio para tentar novamente.',
       })
     }
-  }, [abrirChatFocado, modoApp, navigateOnce, showToast, tab])
+  }, [abrirChatFocado, modoApp, navigateOnce, saveListState, showToast, tab])
 
   const fecharFichaPublica = useCallback((returnToDirectory = false) => {
     setUsuarioSelecionado(null)
@@ -4032,6 +4055,27 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
       ? 176
       : 112
 
+  const fecharComunicacao = () => {
+    if (modoApp === 'cliente') setClientePainelBaixo('')
+    else setCorreNoticesOpen(false)
+  }
+  const renderCommunicationCenter = (props) => (
+    <CorreCommunicationCenter
+      key={'communication:' + meuId}
+      meuId={meuId}
+      conversationCount={unreadInbox}
+      conversations={<ListaConversas meuId={meuId}
+        onPreloadChat={(pedidoId) => preloadChatFocado({ id: pedidoId })}
+        onAbrirChat={(pedidoId) => {
+          fecharComunicacao()
+          abrirChatFocado(pedidosConhecidos.find((pedido) => pedido.id === pedidoId) || { id: pedidoId })
+        }}
+      />}
+      notices={<CentralNotificacoes meuId={meuId} onNavigate={abrirAcaoNotificacao} />}
+      {...props}
+    />
+  )
+
   return (
     <div className={`relative min-h-[100dvh] overflow-x-hidden text-slate-900 corre-aqui-no-select ${modoApp === 'corre' ? 'bg-[#eef7fc]' : 'bg-white md:bg-[#050b12]'}`}>
       <div className={`pointer-events-none absolute inset-0 z-0 min-h-full ${modoApp === 'corre' ? 'bg-[linear-gradient(180deg,#dff2fc_0%,#f7fbfe_48%,#eef7fc_100%)]' : 'bg-white md:bg-[linear-gradient(135deg,#06111a_0%,#071724_46%,#050812_100%)]'}`} />
@@ -4178,19 +4222,14 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        setCorreCommunicationTab('notices')
-                        setTab('inbox')
-                      }}
-                      title="Notificações e conversas"
+                      data-notification-bell
+                      onClick={abrirNotificacoesCorre}
+                      title="Notificações"
+                      aria-label="Notificações"
                       className="relative grid h-9 w-9 place-items-center rounded-[14px] bg-white/90 text-sm shadow-[0_12px_26px_rgba(15,23,42,0.14)] transition hover:scale-[1.03] min-[390px]:h-10 min-[390px]:w-10 min-[390px]:rounded-[16px] min-[390px]:text-base md:h-14 md:w-14 md:rounded-[22px] md:text-lg"
                     >
-                      🔔
-                      {unreadInbox > 0 ? (
-                        <span className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-rose-500 px-1 text-[10px] font-black text-white ring-2 ring-white">
-                          {unreadInbox > 9 ? '9+' : unreadInbox}
-                        </span>
-                      ) : null}
+                      <AccountIcon name="bell" />
+                      <NotificationBadge count={notificacoesNaoLidas} floating />
                     </button>
                   </div>
                 </div>
@@ -4239,39 +4278,12 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
               </div>
             </div>
 
-            {tab === 'inbox' && (
-              <CorreCommunicationCenter
-                activeTab={correCommunicationTab}
-                onTabChange={setCorreCommunicationTab}
-                className="mb-3 md:mb-4"
-                conversations={(
-                  <ListaConversas
-                    key={`conversations:${meuId}`}
-                    meuId={meuId}
-                    onPreloadChat={(pedidoId) => preloadChatFocado({ id: pedidoId })}
-                    onAbrirChat={(pedidoId) => {
-                      const p = pedidosConhecidos.find((x) => x.id === pedidoId)
-                      if (p) {
-                        abrirChatFocado(p)
-                      } else {
-                        abrirChatFocado({ id: pedidoId })
-                      }
-                    }}
-                  />
-                )}
-                notices={(
-                  <CentralNotificacoes
-                    key={`notifications:${meuId}`}
-                    meuId={meuId}
-                    corres={pedidosConhecidos}
-                    onAbrirChat={abrirChatFocado}
-                    onAbrirPedido={abrirPedidoFocado}
-                    onAction={abrirAcaoNotificacao}
-                    onToast={showToast}
-                  />
-                )}
-              />
-            )}
+            {tab === 'inbox' ? renderCommunicationCenter({
+              activeTab: correCommunicationTab, onTabChange: setCorreCommunicationTab, className: 'mb-3 md:mb-4',
+            }) : null}
+            {tab !== 'inbox' && correNoticesOpen ? renderCommunicationCenter({
+              initialTab: 'notices', onClose: fecharComunicacao,
+            }) : null}
           </>
         )}
 
@@ -4296,10 +4308,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
                     privateRequestsError={privateRequestsError}
                     notificacoesCount={notificacoesNaoLidas}
                     onAbrirPerfil={() => setOpenProfileMenu(true)}
-                    onAbrirNotificacoes={() => {
-                      setCorreCommunicationTab('notices')
-                      setTab('inbox')
-                    }}
+                    onAbrirNotificacoes={abrirNotificacoesCorre}
                     onAbrirChat={abrirChatFocado}
                     onPreloadChat={preloadChatFocado}
                     onToast={showToast}
@@ -4342,6 +4351,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
               onCriarPedido={abrirCriacaoCliente}
               onIrAoVivo={abrirMapaCliente}
               onAbrirNotificacoes={abrirNotificacoesCliente}
+              notificacoesCount={notificacoesNaoLidas}
               onAbrirPerfil={abrirPerfilCliente}
               onAgendar={abrirAgendaCliente}
               onBackToMode={typeof onBackToMode === 'function' ? voltarModoLimpo : undefined}
@@ -5085,7 +5095,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
       
 
 
-      {modoApp === 'cliente' && !isMapOpen && !openIA && (
+      {modoApp === 'cliente' && clientePainelBaixo !== 'meusPedidos' && !isMapOpen && !openIA && (
         <div
           className={[
             'fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+0.45rem)] z-[99980] px-3 pointer-events-none transition-all duration-300 ease-out md:left-1/2 md:right-auto md:bottom-7 md:w-full md:max-w-[1024px] md:-translate-x-1/2 md:px-[52px]',
@@ -5219,7 +5229,41 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
         </div>
       )}
 
-      {modoApp === 'cliente' && clientePainelBaixo && (
+      {modoApp === 'cliente' && (clientePainelBaixo === 'conversas' || clientePainelBaixo === 'notificacoes')
+        ? renderCommunicationCenter({
+          initialTab: clientePainelBaixo === 'notificacoes' ? 'notices' : 'conversations', onClose: fecharComunicacao,
+        }) : null}
+
+      {modoApp === 'cliente' && clientePainelBaixo === 'meusPedidos' && meuId && auth.currentUser?.uid === meuId && (
+        <div data-install-banner-block className="fixed inset-0 z-[8900] flex justify-center bg-slate-50">
+          <MeusPedidosCliente
+            key={`my-orders:${meuId}`}
+            meuId={meuId}
+            corres={pedidosConhecidos}
+            privateRequests={privateRequests}
+            publicOrdersLoading={loadingPedidos || loadingPedidosParticipantes}
+            privateRequestsLoading={privateRequestsLoading}
+            onClose={() => setClientePainelBaixo('')}
+            onAbrirChat={abrirChatFocado}
+            onPreloadChat={preloadChatFocado}
+            onAbrirPedido={(pedido) => {
+              saveListState(true)
+              navigateOnce(`/pedido/${encodeURIComponent(pedido.id)}?voltar=cliente&meusPedidos=1`)
+            }}
+            onVerMapa={(pedido, locations) => {
+              if (auth.currentUser?.uid !== meuId || !locations.allowRoute || !locations.pedidoLocal) return
+              setMapItem({
+                id: pedido.id, status: locations.status, titulo: pedido.title,
+                local: locations.pedidoLocal, criador: { id: meuId },
+                aceite: { id: locations.professionalId, nome: pedido.professional?.name, local: locations.aceiteLocal },
+              })
+            }}
+            onProblemaServico={abrirProblema}
+          />
+        </div>
+      )}
+
+      {modoApp === 'cliente' && clientePainelBaixo === 'seguranca' && (
         <div
           className={[
             'fixed inset-0 z-[99990] flex justify-center',
@@ -5258,11 +5302,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
                   >
                     {clientePainelBaixo === 'meusPedidos'
                       ? 'Histórico de serviços'
-                      : clientePainelBaixo === 'notificacoes'
-                          ? '🔔 Notificações'
-                          : clientePainelBaixo === 'seguranca'
-                            ? '🛡️ Segurança'
-                            : '💬 Caixa de conversas'}
+                      : '🛡️ Segurança'}
                   </div>
                 </div>
 
@@ -5290,60 +5330,6 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
                 clientePainelBaixo === 'meusPedidos' ? 'bg-slate-50' : 'bg-[#0f172a]',
               ].join(' ')}
             >
-              {clientePainelBaixo === 'meusPedidos' && (
-                <MeusPedidosCliente
-                  meuId={meuId}
-                  corres={pedidosConhecidos}
-                  privateRequests={privateRequests}
-                  publicOrdersLoading={loadingPedidos || loadingPedidosParticipantes}
-                  publicOrdersError={erroPedidos || erroPedidosParticipantes || ''}
-                  privateRequestsLoading={privateRequestsLoading}
-                  privateRequestsError={privateRequestsError}
-                  onAbrirChat={abrirChatFocado}
-                  onPreloadChat={preloadChatFocado}
-                  onVerMapa={(pedido) => {
-                    if (orderMapLocations(pedido, mapViewerUid, !pedido.publicDiscovery).pedidoLocal) setMapItem(pedido)
-                    else showToast({ type: 'info', title: 'Localização indisponível', message: 'O pedido ainda não tem um ponto para exibir.' })
-                  }}
-                  onConfirmarServicoFeito={abrirChatFocado}
-                  onProblemaServico={abrirProblema}
-                  onAvaliarServico={abrirAvaliacao}
-                  onBoostPedido={abrirBoostPedido}
-                  onToast={showToast}
-                />
-              )}
-
-              {clientePainelBaixo === 'conversas' && (
-                <div className="overflow-hidden rounded-[20px] bg-[#0f172a] border border-slate-700 shadow-lg text-white md:rounded-[28px]">
-                  <ListaConversas
-                    key={`conversations:${meuId}`}
-                    meuId={meuId}
-                    onPreloadChat={(pedidoId) => preloadChatFocado({ id: pedidoId })}
-                    onAbrirChat={(pedidoId) => {
-                      const p = pedidosConhecidos.find((x) => x.id === pedidoId)
-
-                      if (p) {
-                        abrirChatFocado(p)
-                      } else {
-                        abrirChatFocado({ id: pedidoId })
-                      }
-                    }}
-                  />
-                </div>
-              )}
-
-              {clientePainelBaixo === 'notificacoes' && (
-                <CentralNotificacoes
-                  key={`notifications:${meuId}`}
-                  meuId={meuId}
-                  corres={pedidosConhecidos}
-                  onAbrirChat={abrirChatFocado}
-                  onAbrirPedido={abrirPedidoFocado}
-                  onAction={abrirAcaoNotificacao}
-                  onToast={showToast}
-                />
-              )}
-
               {clientePainelBaixo === 'seguranca' && (
                 <PainelProblemasDenuncias
                   meuId={meuId}
