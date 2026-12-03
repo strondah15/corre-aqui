@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react'
 import { auth, database } from '@/lib/firebase'
 import { get, limitToLast, query, ref } from '@/lib/firebaseDebug'
 import { serviceCoordinates } from '@/lib/professionalAvailability'
+import { findMapPosition, mapPositionErrorMessage } from '@/lib/mapGeolocation'
 
 const ServicePointMap = dynamic(() => import('./ServicePointMap'), {
   ssr: false,
@@ -12,17 +13,16 @@ const ServicePointMap = dynamic(() => import('./ServicePointMap'), {
 })
 const link = 'min-h-11 px-1 text-sm font-bold text-blue-800 disabled:opacity-50'
 
-export default function ServiceLocationPicker({ uid, value, onChange, label = 'Local do atendimento', mapCenter }) {
+export default function ServiceLocationPicker({ uid, value, onChange, label = 'Local do atendimento', mapCenter, includeAccuracy = false }) {
   const [list, setList] = useState(null)
   const [error, setError] = useState('')
   const [locating, setLocating] = useState(false)
   const [mapOpen, setMapOpen] = useState(false)
-  const active = useRef(false)
+  const gpsRequest = useRef(null)
 
   useEffect(() => {
     const user = auth.currentUser
     let disposed = false
-    active.current = true
     if (uid && user?.uid === uid) {
       get(query(ref(database, 'enderecos/' + uid), limitToLast(25))).then((snapshot) => {
         if (disposed || auth.currentUser !== user) return
@@ -35,25 +35,28 @@ export default function ServiceLocationPicker({ uid, value, onChange, label = 'L
         if (!disposed && auth.currentUser === user) setError('Não foi possível consultar seus endereços salvos.')
       })
     }
-    return () => { disposed = true; active.current = false }
+    return () => { disposed = true; gpsRequest.current?.abort(); gpsRequest.current = null }
   }, [uid])
 
-  function usePosition() {
-    if (!navigator.geolocation) { setError('A localização está indisponível neste navegador.'); return }
+  async function usePosition() {
     const user = auth.currentUser
+    if (!user || user.uid !== uid || gpsRequest.current) return
+    const controller = new AbortController()
+    gpsRequest.current = controller
+    const stillCurrent = () => !controller.signal.aborted && auth.currentUser === user
     setLocating(true)
     setError('')
-    navigator.geolocation.getCurrentPosition(({ coords }) => {
-      if (!active.current || auth.currentUser !== user || user?.uid !== uid) return
-      const point = serviceCoordinates({ lat: coords.latitude, lng: coords.longitude })
-      if (point) onChange({ label: 'Posição atual', source: 'gps', request: { point } })
-      else setError('Não conseguimos identificar a posição. Escolha um endereço salvo ou marque o mapa.')
-      setLocating(false)
-    }, () => {
-      if (!active.current || auth.currentUser !== user) return
-      setError('Não foi possível usar sua localização. Escolha um endereço ou marque o mapa.')
-      setLocating(false)
-    }, { enableHighAccuracy: true, timeout: 8000, maximumAge: 30_000 })
+    try {
+      const gps = await findMapPosition(navigator.geolocation, { signal: controller.signal })
+      if (stillCurrent()) onChange({ label: 'Posição atual', source: 'gps', request: { point: { lat: gps.lat, lng: gps.lng } }, ...(includeAccuracy ? { gps } : {}) })
+    } catch (error) {
+      if (stillCurrent()) setError(mapPositionErrorMessage(error))
+    } finally {
+      if (gpsRequest.current === controller) {
+        gpsRequest.current = null
+        if (stillCurrent()) setLocating(false)
+      }
+    }
   }
 
   const addresses = list?.uid === uid ? list.rows : []
@@ -78,7 +81,7 @@ export default function ServiceLocationPicker({ uid, value, onChange, label = 'L
     </label>
     <div className="flex flex-wrap gap-x-3">
       <button type="button" onClick={usePosition} disabled={locating} className={link}>{locating ? 'Consultando localização…' : 'Usar posição atual'}</button>
-      <button type="button" onClick={() => setMapOpen((open) => !open)} aria-expanded={mapOpen} className={link}>{mapOpen ? 'Fechar mapa' : 'Marcar no mapa'}</button>
+      <button type="button" onClick={() => setMapOpen((open) => !open)} disabled={locating} aria-expanded={mapOpen} className={link}>{mapOpen ? 'Fechar mapa' : 'Marcar no mapa'}</button>
     </div>
     {mapOpen ? <ServicePointMap center={mapCenter} onClose={() => setMapOpen(false)} onSelect={(point) => {
       if (auth.currentUser?.uid !== uid) return

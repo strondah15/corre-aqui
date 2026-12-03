@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { discoveryOrderMarker, mapDiscoveryReference, orderMapLocations } from '../src/lib/mapDiscovery.js'
+import { discoveryOrderMarker, mapDiscoveryReference, orderMapLocations, scoreDiscoveryOrderSearch } from '../src/lib/mapDiscovery.js'
+import { normalizeProfessionalSearch } from '../src/lib/professionalSearch.js'
 
 const local = { lat: -22.914321, lng: -43.219876 }
 const opposite = { lat: -23.55, lng: -46.62 }
@@ -36,6 +37,21 @@ test('mapa omite pedido próprio, encerrado, sem grid, distante ou incompatível
   }
   const area = { center: reference, radiusKm: 5, modes: ['client_address'] }
   assert.equal(discoveryOrderMarker(order, { uid: 'worker', reference, area }).label, 'Região compatível')
+})
+
+test('busca de pedidos usa texto e categoria públicos, sem nome do criador ou contato', () => {
+  const publicOrder = {
+    ...order, titulo: 'Conserto da torneira', descricao: 'Vazamento na tubulação. teste@example.com',
+    criador: { id: 'owner', nome: 'Pessoa Reservada' },
+  }
+  const category = { label: 'Reparos', aliases: ['Instalação', 'Manutenção'] }
+  const score = (query, item = publicOrder) => scoreDiscoveryOrderSearch(item, normalizeProfessionalSearch(query), category)
+  assert.ok(score('REPARO torniera') > 0)
+  assert.ok(score('instalações vazamento') > 0)
+  assert.ok(score('conserto') > score('manutenção'))
+  assert.equal(score('Pessoa Reservada'), null)
+  assert.equal(score('example'), null)
+  assert.equal(score('torneira', { ...publicOrder, publicDiscovery: false }), null)
 })
 
 test('pedido público sem grid ignora coordenadas legadas e nunca permite rota', () => {

@@ -7,11 +7,18 @@ import { getCategoryById } from '@/constants/categories'
 import { fetchAccountData } from '@/lib/accountClient'
 import { auth, database } from '@/lib/firebase'
 import { get } from '@/lib/firebaseDebug'
-import { discoveryOrderMarker, DISCOVERY_RESULT_LIMIT, mapDiscoveryReference } from '@/lib/mapDiscovery'
+import { discoveryOrderMarker, DISCOVERY_RESULT_LIMIT, mapDiscoveryReference, scoreDiscoveryOrderSearch } from '@/lib/mapDiscovery'
+import { normalizeProfessionalSearch } from '@/lib/professionalSearch'
 import { openOrderPageQuery, readOpenOrderPage } from '@/lib/publicOrderFeed'
 
 const NO_ROWS = []
 const RESULT_CACHE_MS = 20_000
+
+function cachedMapLocation(location) {
+  if (!location) return undefined
+  const { label, source, request, point } = location
+  return { label, source, request, ...(point ? { point } : {}) }
+}
 
 function useDiscoveryProviders(uid, input, cache) {
   const key = input ? JSON.stringify(input) : ''
@@ -115,16 +122,18 @@ export default function DiscoveryMapData({
 }) {
   const cache = useSessionViewCache()
   const locationKey = 'map-reference:' + kind + ':' + uid
+  const searchKey = 'map-search:' + kind + ':' + uid
   const professionals = kind === 'professionals'
   const directoryControls = cache?.get('directory-controls:' + uid)
-  const [location, setLocation] = useState(() => cache?.get(locationKey)
+  const [location, setLocation] = useState(() => cachedMapLocation(cache?.get(locationKey)
     || (professionals ? cache?.get('directory-location:' + uid) : null)
-    || undefined)
+  ))
   const [categoryId, onCategoryChange] = useState('')
   const [modeFilter, onModeFilterChange] = useState(directoryControls?.modo === 'corre' ? 'corre' : 'profissional')
+  const [search, setSearch] = useState(() => cache?.get(searchKey) || '')
 
   const providerInput = professionals && location?.request
-    ? { view: 'map', mode: modeFilter, categoryId, location: location.request }
+    ? { view: 'map', mode: modeFilter, categoryId, query: search, location: location.request }
     : null
   const { current, more: moreProfessionals, reload } = useDiscoveryProviders(uid, providerInput, cache)
   const pages = useDiscoveryOrderPages(uid, professionals ? '' : orderCursor)
@@ -135,6 +144,7 @@ export default function DiscoveryMapData({
   const reference = point ? { ...point, label } : null
   const providers = current?.results || NO_ROWS
   const candidateOrders = [...new Map([...orders, ...(pages.active?.rows || NO_ROWS)].map((order) => [order.id, order])).values()]
+  const orderTerms = professionals ? NO_ROWS : normalizeProfessionalSearch(search)
   const markers = professionals ? providers.flatMap((profile) => {
     const location = mapDiscoveryReference(profile.mapLocation)
     if (!location) return []
@@ -151,11 +161,11 @@ export default function DiscoveryMapData({
     if (includeOrder && !includeOrder(order, categoryId)) return []
     const marker = discoveryOrderMarker(order, { uid, reference, area: orderPolicy?.orderArea })
     if (!marker) return []
-    return [{
-      ...marker,
-      category: getCategoryById(marker.categoryId)?.label || marker.category,
-    }]
-  }).sort((left, right) => left.distanceKm - right.distanceKm).slice(0, DISCOVERY_RESULT_LIMIT)
+    const category = getCategoryById(marker.categoryId)
+    const score = scoreDiscoveryOrderSearch(order, orderTerms, category)
+    return score === null ? [] : [{ marker: { ...marker, category: category?.label || marker.category }, score }]
+  }).sort((left, right) => right.score - left.score || left.marker.distanceKm - right.marker.distanceKm)
+    .slice(0, DISCOVERY_RESULT_LIMIT).map(({ marker }) => marker)
 
   return <DiscoveryMap
     open
@@ -165,10 +175,17 @@ export default function DiscoveryMapData({
     location={location}
     onLocationChange={(value) => {
       setLocation(value)
-      if (value) cache?.set(locationKey, value, 10 * 60_000)
+      if (value) cache?.set(locationKey, cachedMapLocation(value), 10 * 60_000)
       else cache?.delete(locationKey)
     }}
     markers={markers}
+    search={search}
+    onSearchChange={(value) => {
+      const next = value.trim().replace(/\s+/g, ' ').slice(0, 80)
+      setSearch(next)
+      if (next) cache?.set(searchKey, next, 10 * 60_000)
+      else cache?.delete(searchKey)
+    }}
     categoryId={categoryId}
     onCategoryChange={onCategoryChange}
     modeFilter={modeFilter}

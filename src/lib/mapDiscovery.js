@@ -3,6 +3,7 @@ import { fromPublicRequestGrid, sanitizePublicRequestText } from './publicReques
 import { formatServicePriceCents, parseServicePriceCents } from './servicePricing.js'
 import { classifyPublicOrderArea, publicOrderPosition } from './serviceGeography.js'
 import { ATENDIMENTO_STATUS, normalizeAtendimentoStatus } from './attendanceState.js'
+import { scoreProfessionalSearch } from './professionalSearch.js'
 
 const DISCOVERY_RADIUS_KM = 20
 const DISCOVERY_GRID_SCALE = 100
@@ -34,6 +35,16 @@ export function isNearbyMapPoint(reference, point) {
   const origin = serviceCoordinates(reference)
   const target = serviceCoordinates(point)
   return Boolean(origin && target && straightLineKm(origin, target) <= DISCOVERY_RADIUS_KM)
+}
+
+export function scoreDiscoveryOrderSearch(order, terms, category) {
+  if (!order?.publicDiscovery) return null
+  return scoreProfessionalSearch(terms, [
+    [sanitizePublicRequestText(order.titulo, 100), 9],
+    [sanitizePublicRequestText(order.descricao, 250), 4],
+    [category?.label || sanitizePublicRequestText(order.categoriaLabel, 56), 7],
+    [category?.aliases?.join(' '), 5],
+  ])
 }
 
 export function discoveryOrderMarker(order, { uid, reference, area }) {
