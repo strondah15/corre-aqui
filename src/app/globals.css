@@ -37,6 +37,16 @@ html, body {
   min-height: 100%;
 }
 
+.corre-map-backdrop {
+  background-image: url('/cliente-home-map-bg-v3-mobile.webp');
+}
+
+@media (min-width: 768px) {
+  .corre-map-backdrop {
+    background-image: url('/cliente-home-map-bg-v3.webp');
+  }
+}
+
 html {
   color-scheme: only light;
   background: var(--app-shell-bg);

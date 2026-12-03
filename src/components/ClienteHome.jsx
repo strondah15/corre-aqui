@@ -206,10 +206,7 @@ function ClienteMapBackdrop() {
     <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
       <div className="absolute inset-0 bg-[#f8fbff]" />
 
-      <div
-        className="absolute inset-0 bg-cover bg-center opacity-100"
-        style={{ backgroundImage: "url('/cliente-home-map-bg-v3.webp')" }}
-      />
+      <div className="corre-map-backdrop absolute inset-0 bg-cover bg-center opacity-100" />
 
       <div className="absolute inset-0 bg-[radial-gradient(circle_at_18%_18%,rgba(255,255,255,.12),transparent_34%),linear-gradient(180deg,rgba(255,255,255,.12),rgba(255,255,255,.34)_78%,rgba(255,255,255,.72))]" />
     </div>
@@ -933,8 +930,8 @@ const ProviderMiniCard = memo(function ProviderMiniCard({ item, modo, onAbrirPer
   )
 })
 
-export default function ClienteHome({
-  currentUid,
+const ClienteHome = memo(function ClienteHome({
+  currentUid = '',
   meuNome = 'Anônimo',
   onCriarPedido,
   onIrAoVivo,
@@ -953,15 +950,31 @@ export default function ClienteHome({
   onBackToMode,
 }) {
   const viewCache = useSessionViewCache()
-  const savedControls = () => currentUid ? viewCache?.get('directory-controls:' + currentUid) : null
-  const [modo, setModo] = useState(() => savedControls()?.modo || 'corre')
-  const [catId, setCatId] = useState(() => savedControls()?.catId || '')
-  const [searchState, setSearchState] = useState(() => ({ uid: currentUid, value: savedControls()?.busca || '' }))
-  const busca = searchState.uid === currentUid ? searchState.value : ''
-  const setBusca = (value) => setSearchState({ uid: currentUid, value })
+  const controlsCacheKey = currentUid ? 'directory-controls:' + currentUid : ''
+  const [controlsState, setControlsState] = useState(null)
+  const savedControls = controlsCacheKey ? viewCache?.get(controlsCacheKey) : null
+  const { modo = 'corre', catId = '', busca = '' } = (
+    controlsState?.uid === currentUid ? controlsState.value : savedControls
+  ) || {}
+
+  function updateControls(field, value) {
+    setControlsState((previous) => ({
+      uid: currentUid,
+      value: {
+        ...(previous?.uid === currentUid ? previous.value : { modo, catId, busca }),
+        [field]: value,
+      },
+    }))
+  }
+
+  const setBusca = (value) => updateControls('busca', value)
+  const setModo = (value) => updateControls('modo', value)
+  const setCatId = (value) => updateControls('catId', value)
   useEffect(() => {
-    if (currentUid) viewCache?.set('directory-controls:' + currentUid, { modo, catId, busca }, 10 * 60_000)
-  }, [viewCache, currentUid, modo, catId, busca])
+    if (controlsCacheKey && controlsState?.uid === currentUid) {
+      viewCache?.set(controlsCacheKey, controlsState.value, 10 * 60_000)
+    }
+  }, [viewCache, controlsCacheKey, currentUid, controlsState])
   function showSearchResults(event) {
     if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
     if (busca.trim()) document.getElementById('profissionais-corres')?.scrollIntoView({ block: 'start', behavior: 'smooth' })
@@ -1631,5 +1644,6 @@ export default function ClienteHome({
     ) : null}
     </>
   )
+})
 
-}
+export default ClienteHome

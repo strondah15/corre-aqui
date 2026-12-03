@@ -73,7 +73,7 @@ function deveMostrarIntroTrabalhar() {
 function PinArtwork({ isClient }) {
   return (
     <div className="relative grid h-full min-h-[130px] place-items-center sm:min-h-[158px]">
-      <div className="absolute inset-0 bg-cover bg-center opacity-30" style={{ backgroundImage: "url('/cliente-home-map-bg-v3.webp')" }} />
+      <div className="corre-map-backdrop absolute inset-0 bg-cover bg-center opacity-30" />
       <div className="relative z-10 h-[94px] w-[78px] drop-shadow-[0_12px_18px_rgba(15,23,42,0.22)] sm:h-[106px] sm:w-[84px]">
         <span
           className={[
@@ -685,7 +685,7 @@ function QuickWorkProfileSetup({ uid, authUser, accountData, publicProfile, onBa
 
   return (
     <main className="relative min-h-[100dvh] overflow-y-auto bg-[#eef7ff] px-3 py-4 text-[#102451] sm:px-6 sm:py-8">
-      <div className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-[0.18]" style={{ backgroundImage: "url('/cliente-home-map-bg-v3.webp')" }} />
+      <div className="corre-map-backdrop pointer-events-none absolute inset-0 bg-cover bg-center opacity-[0.18]" />
       <form
         onSubmit={save}
         className="relative mx-auto w-full max-w-3xl overflow-hidden rounded-[28px] border border-white/85 bg-white/92 p-4 shadow-[0_22px_70px_rgba(15,23,42,0.14)] backdrop-blur-2xl sm:p-7"
@@ -807,7 +807,7 @@ function QuickWorkProfileSuccess({ onContinue, onBack }) {
 
   return (
     <main className="relative min-h-[100dvh] overflow-y-auto bg-[#eef7ff] px-3 py-4 text-[#102451] sm:px-6 sm:py-8">
-      <div className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-[0.18]" style={{ backgroundImage: "url('/cliente-home-map-bg-v3.webp')" }} />
+      <div className="corre-map-backdrop pointer-events-none absolute inset-0 bg-cover bg-center opacity-[0.18]" />
       <section className="relative mx-auto flex min-h-[calc(100dvh-2rem)] w-full max-w-2xl flex-col justify-center">
         <div className="overflow-hidden rounded-[30px] border border-white/85 bg-white/94 p-5 text-center shadow-[0_24px_80px_rgba(15,23,42,0.16)] backdrop-blur-2xl sm:p-8">
           <div className="mx-auto grid h-20 w-20 place-items-center rounded-full bg-emerald-100 text-4xl text-emerald-600 shadow-[0_18px_36px_rgba(16,185,129,0.18)]">
@@ -1030,7 +1030,7 @@ export default function ModoGate() {
   return (
     <main data-mode-selection-screen className="relative z-[1] isolate min-h-[100dvh] w-full overflow-x-hidden overflow-y-auto bg-[#f7fbff] px-3 pb-[calc(env(safe-area-inset-bottom)_+_1rem)] pt-[calc(env(safe-area-inset-top)_+_0.75rem)] text-[#102451] dark:bg-slate-950 dark:text-slate-50 sm:px-6 sm:pb-6 sm:pt-5 md:py-8">
       <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,#e7f6ff_0%,#f7fbff_42%,#ffffff_100%)] dark:bg-[linear-gradient(180deg,#0b1930_0%,#0f172a_46%,#020617_100%)]" />
-      <div className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-[0.16]" style={{ backgroundImage: "url('/cliente-home-map-bg-v3.webp')" }} />
+      <div className="corre-map-backdrop pointer-events-none absolute inset-0 bg-cover bg-center opacity-[0.16]" />
       <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(255,255,255,.16),rgba(255,255,255,.72)_70%,rgba(255,255,255,.9))] dark:bg-[linear-gradient(180deg,rgba(15,23,42,.08),rgba(2,6,23,.55)_70%,rgba(2,6,23,.82))]" />
       <div className="pointer-events-none absolute inset-x-0 top-0 h-[46%] bg-[linear-gradient(180deg,rgba(184,225,245,.18),rgba(255,255,255,0))]" />
       <div className="pointer-events-none absolute -left-20 top-24 h-64 w-64 rounded-full bg-blue-100/35 blur-3xl" />

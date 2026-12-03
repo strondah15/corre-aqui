@@ -1586,7 +1586,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
   /* =======================
      ✅ VOLTAR LIMPO PRA TELA DAS ABAS
   ======================= */
-  const voltarModoLimpo = () => {
+  const voltarModoLimpo = useCallback(() => {
     setOpenPerfil(false)
     setOpenIA(false)
     setMapItem(null)
@@ -1596,7 +1596,11 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
     if (typeof onBackToMode === 'function') {
       onBackToMode()
     }
-  }
+  }, [onBackToMode])
+
+  const abrirCriacaoCliente = useCallback(() => setOpenIA(true), [])
+  const abrirMapaCliente = useCallback(() => setOpenMapaAoVivo(true), [])
+  const abrirNotificacoesCliente = useCallback(() => setClientePainelBaixo('notificacoes'), [])
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined
@@ -1613,10 +1617,6 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
         frame = 0
         const currentY = window.scrollY || document.documentElement.scrollTop || 0
         const diff = currentY - lastScrollYRef.current
-        const isMobile = window.innerWidth < 768
-        const buscaRect = buscaCorreTopoRef.current?.getBoundingClientRect()
-        const buscaTopoVisivel = !!buscaRect && buscaRect.bottom > 16 && buscaRect.top < 120
-
         if (currentY < 80) {
           setBottomBarsHidden(false)
         } else if (diff > 10) {
@@ -1625,7 +1625,12 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
           setBottomBarsHidden(false)
         }
 
-        setMostrarBuscaCorreFlutuante(isMobile && currentY > 80 && !buscaTopoVisivel)
+        if (modoApp === 'corre') {
+          const verificarBusca = window.innerWidth < 768 && currentY > 80
+          const buscaRect = verificarBusca ? buscaCorreTopoRef.current?.getBoundingClientRect() : null
+          const buscaTopoVisivel = !!buscaRect && buscaRect.bottom > 16 && buscaRect.top < 120
+          setMostrarBuscaCorreFlutuante(verificarBusca && !buscaTopoVisivel)
+        }
         lastScrollYRef.current = currentY
         ticking = false
       })
@@ -1639,7 +1644,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
       window.removeEventListener('scroll', onScroll)
       window.removeEventListener('resize', onScroll)
     }
-  }, [])
+  }, [modoApp])
 
   /* =======================
      0) Cache visual do avatar ate o Firebase carregar
@@ -3842,7 +3847,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
       if (initialProfSection === 'portfolio') {
         showCorreAquiTipOnce(CONTEXTUAL_TIP_IDS.portfolioAberto, {
           id: CONTEXTUAL_TIP_IDS.portfolioAberto,
-          target: 'portfolio',
+          target: '[data-account-page="profissional"] [data-tutorial="portfolio"]',
         })
       } else if (initialProfSection === 'perfilProfissional') {
         showCorreAquiTipOnce(CONTEXTUAL_TIP_IDS.reputacaoAberta, {
@@ -4103,7 +4108,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
         {modoApp === 'corre' && (
           <>
             <div className="relative -mx-2.5 mb-0 shrink-0 overflow-hidden bg-[#e8f5fc] text-slate-950 shadow-[0_22px_70px_rgba(37,99,235,0.14)] backdrop-blur-xl md:mx-0 md:rounded-[34px]">
-              <div className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-[0.78]" style={{ backgroundImage: "url('/cliente-home-map-bg-v3.webp')" }} />
+              <div className="corre-map-backdrop pointer-events-none absolute inset-0 bg-cover bg-center opacity-[0.78]" />
               <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(218,241,251,.54),rgba(255,255,255,.78)_68%,rgba(239,249,253,.92))]" />
               <div className="pointer-events-none absolute -left-24 -top-24 h-72 w-72 rounded-full bg-sky-300/25 blur-2xl md:h-96 md:w-96" />
               <div className="pointer-events-none absolute -right-16 top-0 h-80 w-60 rotate-12 rounded-[70px] bg-white/35 blur-xl md:-right-6 md:h-[30rem] md:w-80" />
@@ -4347,13 +4352,9 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
               publicPortfolioMeta={publicPortfolioMetaObj}
               portfolioLoading={!publicPortfolioStatus.loaded || !registeredUsersStatus.loaded}
               portfolioError={publicPortfolioStatus.error || registeredUsersStatus.error}
-              viewerLocation={meuUserProfile?.local || meuUserProfile?.location || meuUserProfile?.profile?.local || null}
-              viewerRegion={meuUserProfile?.cidade || meuUserProfile?.profile?.cidade || ''}
-              onCriarPedido={() => setOpenIA(true)}
-              onIrAoVivo={() => {
-                setOpenMapaAoVivo(true)
-              }}
-              onAbrirNotificacoes={() => setClientePainelBaixo('notificacoes')}
+              onCriarPedido={abrirCriacaoCliente}
+              onIrAoVivo={abrirMapaCliente}
+              onAbrirNotificacoes={abrirNotificacoesCliente}
               onAbrirPerfil={abrirPerfilCliente}
               onAgendar={abrirAgendaCliente}
               onBackToMode={typeof onBackToMode === 'function' ? voltarModoLimpo : undefined}

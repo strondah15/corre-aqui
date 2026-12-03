@@ -75,6 +75,43 @@ A lista essencial exibiu o resultado vazio da fixture. O teste de toque fechou a
 
 Para repetir o trace local, usar `CORRE_PERF_LOCAL_FIXTURE=1` e `CORRE_PERF_TRACE_STARTUP=1` com o benchmark e um build de produção configurado para a fixture offline. `CORRE_PERF_SMOKE_MAP=1` inclui a abertura do mapa após a medição. Rodar uma versão por vez, com o build concluído, para evitar disputa da CPU. Os toques medem exemplos de controles em laboratório. O INP de campo exige medições no dispositivo durante o uso real. [Atribuição do LCP](https://web.dev/articles/optimize-lcp)
 
+## Ajuste final de imagem, toque e navegação
+
+O fundo do painel mantém a mesma composição, posição e opacidade. Em viewports abaixo de 768 px, a vinheta, a seleção de modo e os painéis reutilizam o mesmo WebP de 1248 × 832, com 119.230 bytes. Em viewports maiores, permanece o arquivo de 1536 × 1024 e 173.360 bytes. A redução móvel é de 31,2%. As entradas diretas de Cliente e Corre declaram o preload com a mesma condição de largura aplicada pelo CSS. Pin, corredor e animação da vinheta foram preservados.
+
+Em um recorte central equivalente à área visível no Cliente a DPR 2, a variante móvel obteve SSIM de luminância de 0,983. Os candidatos AVIF de 64 a 85 kB ficaram próximos nessa métrica. Em 20 decodificações intercaladas com o Sharp em um worker, a mediana foi de 61 ms no WebP original, 42 ms no móvel e de 132 a 153 ms nos AVIF. Mantivemos o WebP para conservar a compatibilidade e o tempo de decodificação no ensaio. O resultado do Sharp descreve a biblioteca local. O contraste fino em telas DPR 3 ainda depende da validação física.
+
+A tela inicial do Cliente aceita as mesmas atualizações de conta e de portfólio, mas evita renderizações quando as propriedades permanecem iguais. O handler de rolagem só consulta posição e altera o estado da busca flutuante quando ela pertence ao Corre. O histórico e o carregamento assíncrono do perfil mantêm as mesmas regras e os mesmos listeners.
+
+O benchmark de laboratório usa `CORRE_PERF_STARTUP_REPEATS=6` para repetir a abertura. A primeira visita de cada perfil do navegador fica separada das demais porque o tutorial pode estar presente. O cache HTTP permanece desativado nas aberturas. A instrumentação coleta a resposta do controle, Event Timing e quadros longos, sem carregar bibliotecas de telemetria na aplicação. `CORRE_PERF_IMAGE_TRACE=1` ativa o trace diagnóstico em uma rodada separada. `CORRE_PERF_AUTH_NAVIGATION=1` testa a navegação entre superfícies autenticadas com dados fictícios. [Decomposição da latência de interação](https://developer.chrome.com/docs/modern-web-guidance/guides/performance/identify-inp-causes)
+
+| Mediana das cinco repetições após a sessão inicial | Cliente antes → depois | Corre antes → depois |
+| --- | ---: | ---: |
+| LCP | 4,04 → 3,46 s | 4,00 → 3,39 s |
+| Painel renderizado | 3,83 → 3,05 s | 3,85 → 3,03 s |
+| Resultado da lista essencial exibido | 4,34 → 3,29 s | 4,18 → 3,19 s |
+| Transferência total | 700 → 646 kB | 682 → 628 kB |
+| Tempo na rede do fundo, incluindo competição com outros recursos | 3,60 → 3,35 s | 3,51 → 3,29 s |
+| Intervalo entre o carregamento e a renderização do candidato LCP | 197 → 38 ms | 259 → 63 ms |
+| Toque até foco da busca | 65 → 40 ms | — |
+
+A rodada móvel do candidato solicitou uma única versão do fundo por documento nas 12 aberturas. A área do fundo medida pelo LCP permaneceu igual e o CLS não mudou. O preload descobriu o recurso cedo e o Chrome registrou prioridade inicial baixa, permitindo tráfego concorrente de JavaScript. O tempo de rede incluiu a transferência dos demais recursos. No trace do Chrome, a fase de pintura expõe a URL. Os eventos de decodificação usam referências internas sem a mesma URL, então a tabela usa a janela completa de carregamento a pintura e a decodificação isolada fica no ensaio do Sharp.
+
+A medição anterior teve uma seleção já ativa em Corre após a primeira visita. Por isso, a série de toques daquele modo não serve para estimar uma mudança.
+
+No trace de diagnóstico, o primeiro toque em Cliente ficou em 335 ms na referência e 260 ms na primeira versão do candidato. O quadro longo atribuiu 241 e 212 ms ao listener de `pointerup` que prepara o áudio de notificações. Os últimos retornos de sincronização do RTDB ocorreram antes do toque nas duas versões. A primeira amostra do build final ficou em 122 ms. As cinco amostras posteriores de Cliente ficaram entre 55 e 93 ms na referência e entre 31 e 47 ms no build final, sem tarefa longa sobreposta ao toque. A amostra anterior de 172 → 269 ms não demonstrou regressão sustentada. A ativação de áudio no gesto confiável foi preservada. O primeiro toque continua sendo um ponto para validar em Android.
+
+A jornada autenticada reproduziu duas falhas da referência. Ao retornar do chat, a Home montava antes de receber o UID e gravava controles vazios no cache. Agora ela recupera a pesquisa, o modo e a categoria pela identidade vigente e grava o cache somente quando a pessoa altera um controle. Na primeira abertura do Portfólio, a dica podia selecionar o marcador homônimo da Home e deslocar a página ao fundo. A busca do marcador foi limitada ao painel profissional.
+
+Em 100 transições por versão, com os mesmos limites de rede e CPU, foram abertos Perfil, Configurações, Portfólio, Agenda, Chat, Mapa e Home. No build final, as 24 verificações de busca, filtro e rolagem passaram, incluindo Voltar e Avançar no histórico e o botão Voltar do Chat. A posição da primeira visita ficou nos 130 px usados pelo ensaio, em vez de saltar para 472 px. Nenhuma transição fez nova carga de documento, mostrou a vinheta ou gerou exceção JavaScript.
+
+| Tempo da ação ao conteúdo renderizado | Referência | Build final |
+| --- | ---: | ---: |
+| Cache frio, mediana / p95 (25 transições) | 156 / 713 ms | 114 / 748 ms |
+| Cache aquecido, mediana / p95 (50 transições) | 61 / 251 ms | 62 / 261 ms |
+
+A primeira abertura da conversa foi a operação mais longa, com 1,41 s no candidato e 383 a 425 ms nas duas rodadas aquecidas. A agenda passou de 369 ms a frio para 58 a 72 ms aquecida. Os tempos variaram conforme a tela e não demonstraram melhora geral das transições. A jornada valida a interface com uma conversa sintética e uma resposta simulada do Portfólio. Permissão de localização, latência de push, teclado e gestos reais continuam para a homologação física.
+
 ## Validação reproduzível
 
 ```powershell

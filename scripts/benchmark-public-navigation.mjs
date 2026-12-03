@@ -8,6 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { browserFixtureResponse, browserFixtureSource } from './lib/benchmark-browser-fixture.mjs'
+import { benchmarkAuthenticatedNavigation } from './lib/benchmark-authenticated-navigation.mjs'
 
 const targetOrigin = new URL(process.argv[2] ?? 'http://127.0.0.1:3310')
 const cycles = Number(process.argv[3] ?? 50)
@@ -15,10 +16,15 @@ const enduranceMinutes = Number(process.argv[4] ?? 0)
 const useFixture = process.env.CORRE_PERF_LOCAL_FIXTURE === '1'
 const traceStartup = useFixture && process.env.CORRE_PERF_TRACE_STARTUP === '1'
 const smokeMap = traceStartup && process.env.CORRE_PERF_SMOKE_MAP === '1'
+const authenticatedNavigation = useFixture && process.env.CORRE_PERF_AUTH_NAVIGATION === '1'
+const repeats = traceStartup ? Number(process.env.CORRE_PERF_STARTUP_REPEATS || 1) : 1
+const traceImage = traceStartup && process.env.CORRE_PERF_IMAGE_TRACE === '1'
 assert.match(targetOrigin.origin, /^http:\/\/127\.0\.0\.[12]:\d+$/)
 assert.equal(targetOrigin.href, `${targetOrigin.origin}/`)
 assert.ok(Number.isInteger(cycles) && cycles >= 1 && cycles <= 200)
 assert.ok(Number.isInteger(enduranceMinutes) && enduranceMinutes >= 0 && enduranceMinutes <= 30)
+assert.ok(Number.isInteger(repeats) && repeats >= 1 && repeats <= 16)
+assert.ok(!traceImage || repeats === 1, 'O trace de imagem é uma execução diagnóstica separada')
 
 async function until(check, label, timeout = 35_000) {
   const end = Date.now() + timeout
@@ -165,7 +171,7 @@ async function run() {
         const source = url.pathname === '/_next/image' && url.searchParams.get('url')?.startsWith('/')
           ? url.searchParams.get('url').split('?')[0] : null
         network.set(requestId, { type, size: 0, start: timestamp, pathname: url.pathname, source,
-          method: request.method, initiator: initiator?.type, local })
+          method: request.method, initiator: initiator?.type, priority: request.initialPriority, local })
       }
       if (!local && request.url.startsWith('http')) faults.externalAttempts++
     })
@@ -185,6 +191,10 @@ async function run() {
         }
       }
     })
+    cdp.on('Network.resourceChangedPriority', ({ requestId, newPriority }) => {
+      const row = network.get(requestId)
+      if (row) row.finalPriority = newPriority
+    })
     cdp.on('Network.loadingFinished', ({ requestId, encodedDataLength, timestamp }) => {
       const row = network.get(requestId)
       if (row) {
@@ -195,7 +205,7 @@ async function run() {
 
     await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] })
     cdp.on('Fetch.requestPaused', ({ requestId, request }) => {
-      const fixtureResponse = useFixture ? browserFixtureResponse(request, origin.origin) : null
+      const fixtureResponse = useFixture ? browserFixtureResponse(request, origin.origin, { navigation: authenticatedNavigation }) : null
       if (fixtureResponse) {
         const responseHeaders = [
           { name: 'content-type', value: 'application/json' },
@@ -212,11 +222,13 @@ async function run() {
       cdp.send(action, local ? { requestId } : { requestId, errorReason: 'BlockedByClient' }).catch(() => {})
     })
 
-    if (useFixture) await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: browserFixtureSource(origin.origin, { trace: traceStartup }) })
+    if (useFixture) await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: browserFixtureSource(origin.origin, { trace: traceStartup, navigation: authenticatedNavigation }),
+    })
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `
       globalThis.__correPerf = {
         documentId: Math.random().toString(36), lcpMs: 0, cls: 0, longTasks: 0, longTaskMs: 0, interactions: [],
-        lcpCandidates: [], startup: {}, longTaskTrace: [],
+        lcpCandidates: [], startup: {}, longTaskTrace: [], frames: [], eventTimings: [],
         shiftWindow: { total: 0, start: 0, last: 0 },
       }
       const perf = globalThis.__correPerf
@@ -258,8 +270,27 @@ async function run() {
         }
       })
       observe('event', (entry) => {
-        if (entry.interactionId && perf.interactions.length < 200) perf.interactions.push(entry.duration)
+        if (!entry.interactionId || perf.interactions.length >= 200) return
+        perf.interactions.push(entry.duration)
+        if (${traceStartup}) perf.eventTimings.push({
+          name: entry.name, startMs: entry.startTime, inputDelayMs: entry.processingStart - entry.startTime,
+          processingMs: entry.processingEnd - entry.processingStart, durationMs: entry.duration,
+        })
       }, { durationThreshold: 16 })
+      if (${traceStartup}) observe('long-animation-frame', (entry) => {
+        if (perf.frames.length >= 40) return
+        perf.frames.push({
+          startMs: entry.startTime, durationMs: entry.duration, blockingMs: entry.blockingDuration,
+          renderMs: entry.renderStart ? entry.startTime + entry.duration - entry.renderStart : 0,
+          scripts: (entry.scripts || []).slice(0, 5).map((script) => {
+            const url = script.sourceURL ? new URL(script.sourceURL, location.origin) : null
+            return {
+              path: url?.origin === location.origin ? url.pathname : null, invoker: script.invokerType,
+              startMs: script.startTime, durationMs: script.duration, forcedStyleAndLayoutMs: script.forcedStyleAndLayoutDuration,
+            }
+          }),
+        })
+      })
       if (${traceStartup}) {
         const cliente = location.pathname === '/cliente'
         const control = cliente ? '#profissionais-corres' : '[data-tutorial="categorias"] button'
@@ -321,6 +352,7 @@ async function run() {
           : '[data-tutorial="categorias"] button:not([title="Todos"])')];
         let obscuredBy = null;
         for (const element of targets.filter((item) => item.offsetWidth > 0 && !item.disabled)) {
+          if (!cliente && element.querySelector('span')?.classList.contains('ring-blue-500/45')) continue;
           element.scrollIntoView({ block: 'center', inline: 'nearest' });
           const rect = element.getBoundingClientRect();
           const x = Math.round(rect.x + rect.width / 2), y = Math.round(rect.y + rect.height / 2);
@@ -353,9 +385,22 @@ async function run() {
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
       const response = await until(() => evaluate('globalThis.__correPerf.tapPaintMs'), `resposta ao toque ${page}`, 5_000)
         .then(round).catch(() => null)
-      return response === null
-        ? { tapToNextFrameMs: null, tapFailure: await evaluate('Number.isFinite(globalThis.__correPerf.tapInputMs) ? "no-ui-change" : "no-pointer-event"'), tutorialDismissed }
-        : { tapToNextFrameMs: response, tutorialDismissed }
+      if (response === null) {
+        return { tapToNextFrameMs: null, tapFailure: await evaluate('Number.isFinite(globalThis.__correPerf.tapInputMs) ? "no-ui-change" : "no-pointer-event"'), tutorialDismissed }
+      }
+      await afterPaint()
+      const timing = await evaluate(`(() => {
+        const perf = globalThis.__correPerf
+        const start = perf.tapInputMs
+        const end = start + perf.tapPaintMs
+        return {
+          tapInputMs: start,
+          events: perf.eventTimings.filter((entry) => entry.startMs >= start - 20 && entry.startMs <= end + 150),
+          longTasks: perf.longTaskTrace.filter((entry) => entry.startMs <= end && entry.startMs + entry.durationMs >= start),
+          frames: perf.frames.filter((entry) => entry.startMs <= end && entry.startMs + entry.durationMs >= start),
+        }
+      })()`)
+      return { tapToNextFrameMs: response, tutorialDismissed, tapTiming: timing }
     }
     async function cold(page, selector) {
       network.clear()
@@ -379,8 +424,8 @@ async function run() {
         timeline: rows.filter(({ pathname, type, size }) => ['Document', 'Font', 'Stylesheet', 'Image'].includes(type)
           || pathname.startsWith('/api/') || pathname === '/v1/accounts:lookup'
           || (type === 'Script' && size >= 7000)).slice(0, 45)
-          .map(({ pathname, source, type, start, headersReceived, finished, status, size, initiator, method }) => ({
-            pathname, source, type, method, initiator, status, bytes: size,
+          .map(({ pathname, source, type, start, headersReceived, finished, status, size, initiator, method, priority, finalPriority }) => ({
+            pathname, source, type, method, initiator, priority, finalPriority, status, bytes: size,
             startMs: round((start - initialRequest) * 1_000),
             headersMs: headersReceived ? round((headersReceived - initialRequest) * 1_000) : null,
             endMs: finished ? round((finished - initialRequest) * 1_000) : null,
@@ -401,9 +446,44 @@ async function run() {
       }
     }
 
-    const coldPages = useFixture
-      ? [await cold('/cliente', '#profissionais-corres'), await cold('/corre', 'button[aria-label="Trocar modo"]')]
-      : [await cold('/'), await cold('/login')]
+    async function captureImageTrace(runPage) {
+      if (!traceImage) return runPage()
+      const imageEvents = []
+      let done = false
+      cdp.on('Tracing.tracingComplete', () => { done = true })
+      cdp.on('Tracing.dataCollected', ({ value }) => {
+        for (const { name, ph, ts, dur, args } of value) {
+          if (!/ImageDecode|Decode Image|PaintImage/.test(name)) continue
+          const data = args?.data || args || {}
+          const url = data.url ? new URL(data.url, origin) : null
+          imageEvents.push({
+            name, phase: ph, timestamp: ts, durationMs: round((dur || 0) / 1000),
+            path: url?.origin === origin.origin ? url.pathname : null,
+            nodeId: data.nodeId ?? null, pixelRefId: data.pixelRefId ?? null,
+          })
+        }
+      })
+      await cdp.send('Tracing.start', { categories: 'devtools.timeline,disabled-by-default-devtools.timeline' })
+      let result
+      try { result = await runPage() } finally { await cdp.send('Tracing.end') }
+      await until(async () => done, 'coletar trace de decodificação', 5000)
+      result.startupTrace.imageEvents = imageEvents
+      return result
+    }
+
+    const coldPages = []
+    if (authenticatedNavigation) {
+      // The navigation fixture has a synthetic order and its timings are a separate experiment.
+    } else if (useFixture) {
+      for (let i = 0; i < repeats; i++) {
+        coldPages.push(
+          await captureImageTrace(() => cold('/cliente', '#profissionais-corres')),
+          await captureImageTrace(() => cold('/corre', 'button[aria-label="Trocar modo"]')),
+        )
+      }
+    } else {
+      coldPages.push(await cold('/'), await cold('/login'))
+    }
     let mapSmoke = null
     if (smokeMap) {
       const loadedBefore = await evaluate('Boolean(document.querySelector(".leaflet-container"))')
@@ -416,6 +496,9 @@ async function run() {
       })()`), 'renderizar mapa sob demanda com usuário sintético', 10_000)
         .catch(() => ({ loadedBefore, failed: true }))
     }
+    const authenticatedJourney = authenticatedNavigation
+      ? await benchmarkAuthenticatedNavigation({ cdp, evaluate, until, navigate, afterPaint })
+      : null
     // Warm stress exercise separates navigation cost from repeated slow-network downloads.
     await cdp.send('Network.emulateNetworkConditions', fast)
     await cdp.send('Network.setCacheDisabled', { cacheDisabled: false })
@@ -492,7 +575,7 @@ async function run() {
       build: process.env.CORRE_PERF_BUILD_ID || 'not-specified', chrome: (await browser.send('Browser.getVersion')).product,
       viewport: '390x844', cpuThrottle: 4, coldNetwork: '150 ms RTT, 1.6 Mbps download, 750 kbps upload',
       environment: useFixture ? 'firebase-wire-fixture' : 'public-pages',
-      coldPages, ...(mapSmoke ? { mapSmoke } : {}),
+      coldPages, ...(mapSmoke ? { mapSmoke } : {}), ...(authenticatedJourney ? { authenticatedJourney } : {}),
       warmNavigation: useFixture ? null : { steps: navigationMs.length, durationMs: stressDuration, enduranceMinutes, receivedBytes: stressBytes,
         documentChanges, p50Ms: p(navigationMs, .5), p95Ms: p(navigationMs, .95),
         sameDocumentInteractionSamples: interactionMs.length, sampleP95Ms: interactionMs.length ? p(interactionMs, .95) : null },

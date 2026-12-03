@@ -3,13 +3,16 @@ const providerId = 'google.com'
 const uid = 'performance-fixture'
 const email = 'performance-fixture@example.invalid'
 const displayName = 'Conta de Homologação Sintética'
+const navigationOrderId = 'fixture-navigation-order'
+const navigationWorkerId = 'fixture-navigation-worker'
+const navigationPartner = 'Participante do ensaio'
 
 const account = {
   localId: uid, email, displayName, emailVerified: true,
   providerUserInfo: [{ providerId, rawId: uid, email, displayName }],
 }
 
-function install(origin, authKey, user, uid, trace) {
+function install(origin, authKey, user, uid, trace, navigationData) {
   if (location.origin !== origin || window.top !== window) return
   const profile = { uid, nome: user.displayName, cadastroCompleto: true, cidade: 'Nova Iguaçu', estado: 'RJ' }
   const counters = { reads: 0, listens: 0, unlistens: 0, localWrites: 0, active: 0, peak: 0, bytes: 0, writeGroups: {} }
@@ -28,6 +31,18 @@ function install(origin, authKey, user, uid, trace) {
   const points = {
     users: { [uid]: { ...profile, profile, settings: { work: { acceptNewServices: true } } } },
     publicProfiles: { [uid]: { ...profile, isProfissional: true, profCategorias: ['reparos'], profTitulo: 'Manutenção técnica' } },
+  }
+  if (navigationData) {
+    const { orderId, workerId, partner } = navigationData
+    const now = Date.now()
+    const order = {
+      id: orderId, titulo: 'Atendimento sintético', status: 'aceito', criadoEm: now,
+      criador: { id: uid, nome: user.displayName }, aceite: { id: workerId, nome: partner },
+    }
+    points.conversas = { [uid]: { [orderId]: {
+      pedidoId: orderId, outroId: workerId, outroNome: partner, lastAt: now, pedidoStatus: order.status,
+    } } }
+    points.pedidos = { [orderId]: order }
   }
   const read = (path) => String(path || '').split('/').filter(Boolean).reduce((value, key) => value?.[key], points) ?? null
   const write = (path, value) => {
@@ -127,7 +142,7 @@ function install(origin, authKey, user, uid, trace) {
   }
 }
 
-export function browserFixtureSource(origin, { trace = false } = {}) {
+export function browserFixtureSource(origin, { trace = false, navigation = false } = {}) {
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
   const apiKey = 'offline-build-only'
   const seconds = Math.floor(Date.now() / 1_000)
@@ -137,12 +152,38 @@ export function browserFixtureSource(origin, { trace = false } = {}) {
     providerData: [{ providerId, uid, email, displayName }],
     stsTokenManager: { refreshToken: 'not-a-real-token', accessToken, expirationTime: (seconds + 3600) * 1000 },
   }
-  return `(${install.toString()})(${JSON.stringify(origin)}, ${JSON.stringify(`firebase:authUser:${apiKey}:[DEFAULT]`)}, ${JSON.stringify(user)}, ${JSON.stringify(uid)}, ${trace === true});`
+  const navigationData = navigation
+    ? { orderId: navigationOrderId, workerId: navigationWorkerId, partner: navigationPartner }
+    : null
+  return `(${install.toString()})(${JSON.stringify(origin)}, ${JSON.stringify(`firebase:authUser:${apiKey}:[DEFAULT]`)}, ${JSON.stringify(user)}, ${JSON.stringify(uid)}, ${trace === true}, ${JSON.stringify(navigationData)});`
 }
 
-export function browserFixtureResponse(request, origin) {
+export function browserFixtureResponse(request, origin, { navigation = false } = {}) {
   const url = new URL(request.url)
   if (url.origin === 'https://identitytoolkit.googleapis.com' && url.pathname === '/v1/accounts:lookup') return { users: [account] }
-  if (url.origin === origin && url.pathname === '/api/professional-search') return { data: { results: [], cursor: null } }
+  if (url.origin === origin && url.pathname === '/api/professional-search') {
+    const results = navigation ? Array.from({ length: 4 }, (_, index) => ({
+      uid: `fixture-directory-${index + 1}`,
+      nome: `Manutenção sintética ${index + 1}`,
+      specialty: 'Reparos',
+      cidade: 'Nova Iguaçu',
+      completedServices: index + 1,
+      group: 'unconfirmed',
+    })) : []
+    return { data: { results, cursor: null } }
+  }
+  if (navigation && url.origin === origin) {
+    if (url.pathname === '/api/professional-services' && request.method === 'GET') {
+      return {
+        ok: true,
+        data: url.searchParams.get('view') === 'public' ? { catalogs: {} } : { services: [], featureEnabled: true },
+      }
+    }
+    if (url.pathname === '/api/conversations/context' && request.method === 'POST') {
+      try {
+        if (JSON.parse(request.postData || '').conversationId === navigationOrderId) return { kind: 'pedido' }
+      } catch {}
+    }
+  }
   return null
 }

@@ -5,6 +5,7 @@ import NotificationFeedProvider from "@/components/NotificationFeedProvider";
 import SubscriptionPaywallHost from "@/components/SubscriptionPaywallHost";
 import { TutorialProvider } from "@/components/tutorial/TutorialProvider";
 import AppLoginGate from "@/components/LoginGate";
+import DashboardBackdropPreload from "@/components/DashboardBackdropPreload";
 import "./globals.css";
 
 const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "https://corre-aqui.app";
@@ -90,6 +91,7 @@ export default function RootLayout({ children }) {
     <html lang="pt-BR" className="light" data-theme="light" style={{ colorScheme: "light" }}>
       <body className="antialiased relative z-[1] text-slate-900">
         <NotificationFeedProvider>
+          <DashboardBackdropPreload />
           <PWARegister />
           <HideNextDevIndicatorMobile />
           <TutorialProvider>
