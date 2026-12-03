@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  CHAT_ATTACHMENT_MAX_BYTES, chatVoiceGesture, chatVoiceMime, chatVoiceSource, claimChatVoicePlayback,
+  analyzeChatVoice, CHAT_ATTACHMENT_MAX_BYTES, chatVoiceGesture, chatVoiceMime, chatVoiceSource, claimChatVoicePlayback,
   confirmChatVoiceWrite, getChatVoicePeaks, holdChatVoicePlayback, prepareChatVoiceFile, releaseChatVoicePlayback,
 } from '../src/lib/chatVoice.js'
 import { createChatVoiceRecorder } from '../src/lib/chatVoiceRecorder.js'
@@ -37,6 +37,25 @@ test('ondas refletem as amostras reais e o silêncio', () => {
   assert.equal(peaks[0], 0.1)
   assert.equal(peaks[2], 1)
   assert.ok(peaks[2] > peaks[1] && peaks[1] > peaks[3])
+})
+
+test('análise de ondas entrega os bytes corretos e descarta trabalho abortado', async (testContext) => {
+  const received = []
+  class FakeOfflineAudioContext {
+    async decodeAudioData(data) {
+      received.push([...new Uint8Array(data)])
+      return { duration: 2, length: 1, numberOfChannels: 1, getChannelData: () => [0.4] }
+    }
+  }
+  const originalContext = globalThis.OfflineAudioContext
+  globalThis.OfflineAudioContext = FakeOfflineAudioContext
+  testContext.after(() => { globalThis.OfflineAudioContext = originalContext })
+  const source = chatVoiceSource('data:audio/webm;base64,AQID')
+  const controller = new AbortController()
+  assert.equal((await analyzeChatVoice({ source, signal: controller.signal })).duration, 2)
+  controller.abort()
+  assert.equal(await analyzeChatVoice({ source, signal: controller.signal }), null)
+  assert.deepEqual(received, [[1, 2, 3]])
 })
 
 test('gestos exigem distância e direção, e reprodução para ao trocar áudio ou preparar o microfone', () => {

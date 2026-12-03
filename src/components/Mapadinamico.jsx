@@ -1329,6 +1329,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
   const [meuUserProfileLoaded, setMeuUserProfileLoaded] = useState(false)
   const [ownAvailabilityProfile, setOwnAvailabilityProfile] = useState(null)
   const [ownAvailabilityProfileLoaded, setOwnAvailabilityProfileLoaded] = useState(false)
+  const profileNormalizationAttemptRef = useRef(null)
   const [availabilityProfilesObj, setAvailabilityProfilesObj] = useState({})
   const [availabilityNow, setAvailabilityNow] = useState(() => Date.now())
 
@@ -1361,6 +1362,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
   const authoritativeAcceptLockRef = useRef('')
   const navigationLockRef = useRef('')
   const chatPrefetchesRef = useRef(new Set())
+  const orderPrefetchesRef = useRef(new Map())
   const showToast = useCallback((t) => setToast({ ms: 2800, ...t }), [])
   const navigateOnce = useCallback((href, { replace = false } = {}) => {
     if (!href || navigationLockRef.current) return false
@@ -1377,6 +1379,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     authoritativeAcceptLockRef.current = ''
     navigationLockRef.current = ''
     chatPrefetchesRef.current.clear()
+    orderPrefetchesRef.current.clear()
   }, [meuId])
 
   const [loadingPedidos, setLoadingPedidos] = useState(true)
@@ -2041,7 +2044,18 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
       ownerProfile: meuUserProfile || {},
       uid: meuId,
     })
-    if (!normalization.required) return undefined
+    if (!normalization.required) {
+      profileNormalizationAttemptRef.current = null
+      return undefined
+    }
+    const owner = auth.currentUser
+    if (owner?.uid !== meuId) return undefined
+    const fields = Object.entries(normalization.patch).filter(([key]) => !['createdAt', 'updatedAt', 'atualizadoEm'].includes(key))
+    const signature = JSON.stringify(fields)
+    const now = Date.now()
+    const previous = profileNormalizationAttemptRef.current
+    if (previous?.owner === owner && previous.signature === signature && now - previous.started < 30_000) return undefined
+    profileNormalizationAttemptRef.current = { owner, signature, started: now }
 
     const legacyState = resolveLegacyAccountState({
       uid: meuId,
@@ -2070,14 +2084,14 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     })
 
     void runTransaction(ref(database, `publicProfiles/${meuId}`), (current) => {
-      if (cancelled) return current
+      if (cancelled || auth.currentUser !== owner) return undefined
       const freshNormalization = getOwnPublicAvailabilityProfileNormalization(current || {}, {
         ownerProfile: meuUserProfile || {},
         uid: meuId,
       })
-      if (!freshNormalization.required) return current
+      if (!freshNormalization.required) return undefined
       return projectPublicProfileForWrite({ current, payload: freshNormalization.patch })
-    }).then((result) => {
+    }, { applyLocally: false }).then((result) => {
       if (!cancelled) {
         debugPublicAvailability({ uid: meuId, operation: 'normalize_own_public_profile', result: 'success' })
         debugLegacyOnline({
@@ -2989,15 +3003,28 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
   }, [corres, pedidosParticipantes, filtro, buscaTerm, meuId, isProfissional, pedidosFreshnessNow])
 
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof router.prefetch !== 'function' || modoApp !== 'corre') return undefined
+    if (!meuId || modoApp !== 'corre' || tab !== 'corre' || isMapOpen
+      || buscaTerm || filtro !== 'abertos' || typeof router.prefetch !== 'function') return undefined
 
-    const pedidosVisiveis = (corresFiltrados || []).slice(0, 12)
+    const pedidosVisiveis = (corresFiltrados || []).slice(0, 3)
     if (!pedidosVisiveis.length) return undefined
 
     const run = () => {
-      pedidosVisiveis.forEach((pedido) => {
-        if (pedido?.id) router.prefetch(`/pedido/${encodeURIComponent(String(pedido.id))}?voltar=${modoApp}`)
-      })
+      const connection = navigator.connection
+      if (document.hidden || !navigator.onLine || connection?.saveData
+        || ['slow-2g', '2g'].includes(connection?.effectiveType)) return
+
+      const prefetched = orderPrefetchesRef.current
+      const now = Date.now()
+      for (const pedido of pedidosVisiveis) {
+        if (!pedido?.id) continue
+        const href = `/pedido/${encodeURIComponent(String(pedido.id))}?voltar=${modoApp}`
+        if ((prefetched.get(href) || 0) > now) continue
+        prefetched.delete(href)
+        prefetched.set(href, now + 2 * 60_000)
+        if (prefetched.size > 12) prefetched.delete(prefetched.keys().next().value)
+        router.prefetch(href)
+      }
     }
 
     if ('requestIdleCallback' in window) {
@@ -3007,7 +3034,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
 
     const timer = window.setTimeout(run, 300)
     return () => window.clearTimeout(timer)
-  }, [corresFiltrados, modoApp, router])
+  }, [buscaTerm, corresFiltrados, filtro, isMapOpen, meuId, modoApp, router, tab])
 
   const resumoCorre = useMemo(() => {
     const publicos = Array.isArray(corres) ? corres : []
@@ -3486,7 +3513,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     const participante = !!meuId && [pedido?.criador?.id, pedido?.aceite?.id].some((id) => String(id || '') === String(meuId))
     if (statusAtual !== ATENDIMENTO_STATUS.ABERTO && participante) {
       const origin = getChatOriginFromContext({ mode: modoApp, tab, fallback: modoApp })
-      saveListState(false)
+      saveListState(true)
       navigateOnce(createChatHref(pedido.id, origin))
       return
     }
@@ -3516,20 +3543,19 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     }
     const href = `/pedido/${encodeURIComponent(String(pedido.id))}?voltar=${origin}`
     if (DEBUG_NAV_PERF) console.time('open-card')
-    saveListState(false)
+    saveListState(true)
     setAbrindoPedidoId(pedido.id)
-    router.prefetch?.(href)
     navigateOnce(href)
     if (DEBUG_NAV_PERF) {
       window.requestAnimationFrame(() => console.timeEnd('open-card'))
     }
-  }, [meuId, modoApp, navigateOnce, router, saveListState, tab])
+  }, [meuId, modoApp, navigateOnce, saveListState, tab])
 
   const abrirChatFocado = useCallback((pedido) => {
     if (!pedido?.id || navigationLockRef.current) return false
     const origin = getChatOriginFromContext({ mode: modoApp, tab, fallback: modoApp })
     const href = createChatHref(pedido.id, origin)
-    saveListState(false)
+    saveListState(true)
     setClientePainelBaixo('')
     return navigateOnce(href)
   }, [modoApp, navigateOnce, saveListState, tab])
@@ -4077,7 +4103,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
         {modoApp === 'corre' && (
           <>
             <div className="relative -mx-2.5 mb-0 shrink-0 overflow-hidden bg-[#e8f5fc] text-slate-950 shadow-[0_22px_70px_rgba(37,99,235,0.14)] backdrop-blur-xl md:mx-0 md:rounded-[34px]">
-              <div className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-[0.78]" style={{ backgroundImage: "url('/cliente-home-map-bg-v3.png')" }} />
+              <div className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-[0.78]" style={{ backgroundImage: "url('/cliente-home-map-bg-v3.webp')" }} />
               <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(218,241,251,.54),rgba(255,255,255,.78)_68%,rgba(239,249,253,.92))]" />
               <div className="pointer-events-none absolute -left-24 -top-24 h-72 w-72 rounded-full bg-sky-300/25 blur-2xl md:h-96 md:w-96" />
               <div className="pointer-events-none absolute -right-16 top-0 h-80 w-60 rotate-12 rounded-[70px] bg-white/35 blur-xl md:-right-6 md:h-[30rem] md:w-80" />
@@ -4966,7 +4992,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
             limitOnlineMarkers={minhasConfiguracoesMapa.limiteOnline}
             myUid={meuId}
             mapSettings={minhasConfiguracoesMapa}
-            onClickUser={(u) => setUsuarioSelecionado(u)}
+            onClickUser={setUsuarioSelecionado}
           />
         )}
 

@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { onAuthStateChanged } from 'firebase/auth'
 import { auth } from '@/lib/firebase'
@@ -141,7 +142,7 @@ export default function LoginPage() {
   }, [router])
 
   async function entrarGoogle() {
-    if (loading) return
+    if (loading || checking) return
 
     try {
       setErro('')
@@ -169,22 +170,6 @@ export default function LoginPage() {
     } finally {
       setLoading(false)
     }
-  }
-
-  if (checking) {
-    return (
-      <main className={LOGIN_PAGE_CLASS_NAME}>
-        <div className="w-full max-w-sm rounded-[28px] border border-white/35 bg-white/92 p-5 text-center text-slate-950 shadow-[0_22px_70px_rgba(37,99,235,0.22)] backdrop-blur-2xl">
-          <LogoCorreAqui className="mx-auto h-20 w-20 rounded-[22px] bg-white shadow-[0_14px_34px_rgba(37,99,235,0.18)]" />
-          <h1 className="mt-4 text-xl font-black text-blue-950">
-            Abrindo Corre Aqui...
-          </h1>
-          <p className="mt-2 text-sm leading-relaxed text-slate-600">
-            Verificando se sua sessão já está ativa. Não precisa tocar de novo.
-          </p>
-        </div>
-      </main>
-    )
   }
 
   return (
@@ -219,10 +204,11 @@ export default function LoginPage() {
         <button
           type="button"
           onClick={entrarGoogle}
-          disabled={loading}
+          disabled={loading || checking}
+          aria-busy={loading || checking}
           className="relative z-50 mt-6 h-14 w-full rounded-[22px] bg-[#ffd91a] px-5 text-sm font-black text-blue-950 shadow-[0_16px_38px_rgba(245,158,11,0.22)] transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 pointer-events-auto"
         >
-          {loading ? 'Abrindo Google...' : 'Entrar com Google'}
+          {checking ? 'Verificando sessão…' : loading ? 'Abrindo Google...' : 'Entrar com Google'}
         </button>
 
         <div className="mt-3 rounded-2xl border border-yellow-200 bg-yellow-50 px-3 py-2 text-xs font-bold leading-relaxed text-blue-950">
@@ -236,9 +222,9 @@ export default function LoginPage() {
         ) : null}
 
         <div className="mt-4 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] font-bold text-slate-500">
-          <a href="/termos" className="transition hover:text-blue-700">Termos</a>
-          <a href="/privacidade" className="transition hover:text-blue-700">Privacidade</a>
-          <a href="/seguranca" className="transition hover:text-blue-700">Segurança</a>
+          <Link href="/termos" prefetch={false} className="transition-colors hover:text-blue-700">Termos</Link>
+          <Link href="/privacidade" prefetch={false} className="transition-colors hover:text-blue-700">Privacidade</Link>
+          <Link href="/seguranca" prefetch={false} className="transition-colors hover:text-blue-700">Segurança</Link>
         </div>
 
         <button

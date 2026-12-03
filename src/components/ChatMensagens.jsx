@@ -1,6 +1,7 @@
 'use client'
 
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { endBefore, orderByKey } from 'firebase/database'
 import { auth, database } from '@/lib/firebase'
 import { enviarPushParaUsuario } from '@/lib/pushSender'
 import { getCategoryById } from '@/constants/categories'
@@ -16,6 +17,10 @@ import AvaliacaoAtendimentoModal from '@/components/AvaliacaoAtendimentoModal'
 import { getAuthorizedPhoneHref, getPrimaryAttendanceAction } from '@/lib/serviceExperience'
 import { saveCanonicalServiceRating, savePrivateRequestServiceRating } from '@/lib/serviceRatings'
 import { normalizeAndMergeChatMessages } from '@/lib/chatMessageCompatibility'
+import {
+  appendOlderChatHistory, CHAT_LIVE_PAGE_SIZE, CHAT_RENDER_LIMIT, chatHistoryPageRequest,
+  chatHistoryRecords, emptyChatHistorySource, updateLiveChatHistory,
+} from '@/lib/chatHistory'
 import { scheduleConversationActivity } from '@/lib/conversationActivity'
 import { transitionPrivateAttendance } from '@/lib/privateAttendance'
 import { contabilizarAtendimentoFinalizado } from '@/lib/atendimentoRewards'
@@ -24,10 +29,12 @@ import AttendanceNegotiation from '@/components/AttendanceNegotiation'
 import { attendancePricePresentation } from '@/lib/attendancePricing'
 import ChatAudioPlayer from '@/components/ChatAudioPlayer'
 import { ChatRecordingStatus, ChatVoiceMic, ChatVoiceReview, useChatVoiceRecorder, voiceErrorMessage } from '@/components/ChatVoiceComposer'
-import { useNotificationFeed } from '@/components/NotificationFeedProvider'
+import { useNotificationActions } from '@/components/NotificationFeedProvider'
 import { CHAT_ATTACHMENT_MAX_BYTES, chatVoiceMime, chatVoiceSource, confirmChatVoiceWrite, formatChatVoiceTime, prepareChatVoiceFile } from '@/lib/chatVoice'
 
 const chatOpenTipSessionKeys = new Set()
+const messageTime = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' })
+const emptyChatHistoryView = { messages: [], ready: false, failed: false, canLoadEarlier: false, atLimit: false }
 
 function debugChatWarning(...args) {
   if (process.env.NODE_ENV !== 'production') console.warn(...args)
@@ -47,10 +54,7 @@ function getMsgMs(v) {
 function formatarHoraMensagem(v) {
   const ms = getMsgMs(v)
   if (!ms) return ''
-  return new Date(ms).toLocaleTimeString('pt-BR', {
-    hour: '2-digit',
-    minute: '2-digit',
-  })
+  return Number.isFinite(ms) ? messageTime.format(ms) : ''
 }
 
 function safeName(v, fallback = 'Alguém') {
@@ -358,11 +362,10 @@ const MensagemAnexo = memo(function MensagemAnexo({ anexo, audioLegacy, duracao,
   if (item.tipo === 'imagem') {
     return (
       <a href={item.url} target="_blank" rel="noopener noreferrer" className="mt-2 block overflow-hidden rounded-2xl bg-slate-100">
-        <div
-          className="aspect-[4/3] w-full bg-slate-100 bg-cover bg-center"
-          style={{ backgroundImage: `url(${JSON.stringify(item.url)})` }}
-          aria-label={item.nome || 'Imagem enviada'}
-        />
+        {/* Chat attachments may be inline data URLs with a fixed preview size. */}
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={item.url} alt={item.nome || 'Imagem enviada'} loading="lazy" decoding="async"
+          className="aspect-[4/3] w-full bg-slate-100 object-cover" />
         <div className="px-3 py-2 text-[11px] font-bold text-slate-700">
           {item.nome || 'Imagem'} {item.tamanho ? `· ${formatarTamanho(item.tamanho)}` : ''}
         </div>
@@ -371,6 +374,104 @@ const MensagemAnexo = memo(function MensagemAnexo({ anexo, audioLegacy, duracao,
   }
 
   return null
+})
+
+const ChatMessageTimeline = memo(function ChatMessageTimeline({ mensagens, meuId, outroFoto, outroInicial, outroNome }) {
+  return (
+    <div>
+      {mensagens.map((msg, index) => {
+        const minha = Boolean(msg.userId && meuId && String(msg.userId) === String(meuId))
+        const sistema = msg.renderKind === 'event'
+        const hora = formatarHoraMensagem(msg.hora)
+        const anterior = mensagens[index - 1]
+        const proxima = mensagens[index + 1]
+        const dia = formatarDiaMensagem(msg.timestampMs)
+        const diaAnterior = formatarDiaMensagem(anterior?.timestampMs)
+        const mostrarDivisorDia = Boolean(dia && dia !== diaAnterior)
+        const divisorDia = mostrarDivisorDia ? (
+          <div className={`${index === 0 ? '' : 'mt-3'} mb-2 flex items-center gap-2 sm:mb-3 sm:gap-4`}>
+            <span className="h-px flex-1 bg-slate-200" />
+            <span className="rounded-full bg-slate-50 px-2.5 py-0.5 text-[10px] font-black text-slate-600 sm:px-3 sm:py-1 sm:text-[11px]">{dia}</span>
+            <span className="h-px flex-1 bg-slate-200" />
+          </div>
+        ) : null
+        const autorAtual = String(msg.userId || msg.autorId || msg.autor || '')
+        const mensagemDeVoz = msg.anexo?.tipo === 'audio' || (!msg.anexo?.url && Boolean(msg.audio))
+        const mesmoAutorAnterior = Boolean(
+          anterior
+          && anterior.renderKind !== 'event'
+          && String(anterior.userId || anterior.autorId || anterior.autor || '') === autorAtual
+        )
+        const mesmoAutorProximo = Boolean(
+          proxima
+          && proxima.renderKind !== 'event'
+          && String(proxima.userId || proxima.autorId || proxima.autor || '') === autorAtual
+        )
+
+        if (sistema) {
+          const chip = compactSystemChip(msg)
+          return (
+            <Fragment key={msg.id}>
+              {divisorDia}
+              <div data-chat-message-row=""
+                className={`${index === 0 || mostrarDivisorDia ? '' : 'mt-2.5'} flex justify-center`}
+              >
+                <div className="inline-flex max-w-[94%] items-center gap-1.5 rounded-full border border-emerald-400/20 bg-emerald-500/[0.09] px-2.5 py-1 text-[10px] font-bold leading-tight text-emerald-800 sm:max-w-[72%] sm:px-3 sm:py-1.5 sm:text-[11px]">
+                  <span className="shrink-0 text-emerald-700">{chip.icon}</span>
+                  <span className="break-words text-center">{chip.label}</span>
+                  {hora ? <span className="shrink-0 text-[10px] font-bold text-slate-500">{hora}</span> : null}
+                </div>
+              </div>
+            </Fragment>
+          )
+        }
+
+        return (
+          <Fragment key={msg.id}>
+            {divisorDia}
+            <div data-chat-message-row=""
+              className={`flex items-end gap-2 ${index === 0 || mostrarDivisorDia ? '' : mesmoAutorAnterior ? 'mt-1.5' : 'mt-3'} ${minha ? 'justify-end' : 'justify-start'}`}
+            >
+              {!minha && !mesmoAutorProximo ? (
+                <div className="mb-1 grid h-7 w-7 shrink-0 place-items-center overflow-hidden rounded-full border border-cyan-300/25 bg-gradient-to-br from-blue-700 to-violet-600 text-[10px] font-black text-white sm:h-8 sm:w-8 sm:text-xs">
+                  {outroFoto ? (
+                    <div className="h-full w-full bg-cover bg-center" style={{ backgroundImage: `url(${JSON.stringify(outroFoto)})` }} aria-hidden="true" />
+                  ) : outroInicial}
+                </div>
+              ) : !minha ? <div className="h-7 w-7 shrink-0 sm:h-8 sm:w-8" aria-hidden="true" /> : null}
+              <div className={`min-w-0 max-w-[84%] sm:max-w-[70%] ${mensagemDeVoz ? 'w-[min(100%,260px)]' : ''} ${minha ? 'text-right' : 'text-left'}`}>
+                {!mesmoAutorAnterior ? (
+                  <div className={`mb-1 px-1 text-[10px] font-black uppercase tracking-[0.08em] ${minha ? 'text-blue-800' : 'text-slate-600'}`}>
+                    {minha ? 'Você' : safeName(msg.autor, outroNome)}
+                  </div>
+                ) : null}
+                <div
+                  className={[
+                    'rounded-[18px] border text-slate-950',
+                    mensagemDeVoz ? 'px-1.5 py-0.5 sm:px-2' : 'px-3 py-2 sm:px-3.5',
+                     minha
+                      ? `${mesmoAutorAnterior ? 'rounded-tr-[9px]' : ''} ${mesmoAutorProximo ? 'rounded-br-[9px]' : 'rounded-br-[5px]'} border-blue-200/75 bg-[#e9eeff]`
+                      : `${mesmoAutorAnterior ? 'rounded-tl-[9px]' : ''} ${mesmoAutorProximo ? 'rounded-bl-[9px]' : 'rounded-bl-[5px]'} border-slate-200 bg-white`,
+                  ].join(' ')}
+                >
+                  {msg.texto ? (
+                    <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[14px] leading-relaxed sm:text-base">{msg.texto}</div>
+                  ) : null}
+
+                  <MensagemAnexo anexo={msg.anexo} audioLegacy={msg.audio} duracao={msg.duracao} hora={hora} minha={minha} />
+
+                  {!mensagemDeVoz ? <div className={`mt-0.5 flex items-center gap-1 text-[10px] text-slate-600 ${minha ? 'justify-end' : 'justify-start'}`}>
+                    <span>{hora}</span>
+                    {minha ? <IconCheck className="h-3.5 w-3.5 text-blue-700" /> : null}
+                  </div> : null}
+                </div>
+              </div>
+            </div>
+          </Fragment>
+        )
+      })}
+    </div>
+  )
 })
 
 export default function ChatMensagens({
@@ -386,13 +487,17 @@ export default function ChatMensagens({
   initialDetailsOpen = false,
 }) {
   const reduzirMovimento = useReducedMotion()
-  const [mensagens, setMensagens] = useState([])
+  const [historyView, setHistoryView] = useState(emptyChatHistoryView)
+  const [loadingEarlier, setLoadingEarlier] = useState(false)
+  const [earlierFailed, setEarlierFailed] = useState(false)
+  const visibleHistory = historyView.uid === meuId && historyView.pedidoId === pedidoId ? historyView : emptyChatHistoryView
+  const mensagens = visibleHistory.messages
   const [texto, setTexto] = useState('')
   const [enviando, setEnviando] = useState(false)
   const [anexando, setAnexando] = useState(false)
   const [anexoSelecionado, setAnexoSelecionado] = useState(null)
   const [voiceSendError, setVoiceSendError] = useState('')
-  const { beginChatCapture, observeChatMessages, playChatEffect } = useNotificationFeed(meuId)
+  const { beginChatCapture, observeChatMessages, playChatEffect } = useNotificationActions()
   const [chamandoAtencao, setChamandoAtencao] = useState(false)
   const [fechado, setFechado] = useState(false)
   const pedido = serviceRecord
@@ -420,7 +525,11 @@ export default function ChatMensagens({
 
   const voiceAttemptRef = useRef(null)
   const chatRef = useRef(null)
+  const historySessionRef = useRef(null)
+  const historyAnchorRef = useRef(null)
+  const messageSoundRef = useRef(null)
   const initialScrollDoneRef = useRef(false)
+  const lastVisibleMessageRef = useRef('')
   const shouldStickToBottomRef = useRef(true)
   const cameraInputRef = useRef(null)
   const arquivoInputRef = useRef(null)
@@ -447,17 +556,42 @@ export default function ChatMensagens({
     return `${quem} · ${formatarHoraMensagem(ultima?.hora || ultima?.criadoEm)}`
   })()
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    messageSoundRef.current = { observeChatMessages, outroId }
+  }, [observeChatMessages, outroId])
+
+  useLayoutEffect(() => {
     initialScrollDoneRef.current = false
+    lastVisibleMessageRef.current = ''
+    historyAnchorRef.current = null
     shouldStickToBottomRef.current = true
     serviceAccountingAttemptRef.current = ''
-  }, [pedidoId])
+  }, [meuId, pedidoId])
+
+  useLayoutEffect(() => {
+    const element = chatRef.current
+    if (!element || !mensagens.length) return
+    const last = mensagens[mensagens.length - 1]
+    const newOwnMessage = Boolean(lastVisibleMessageRef.current && last.id !== lastVisibleMessageRef.current && last.userId === meuId)
+    const anchor = historyAnchorRef.current
+    historyAnchorRef.current = null
+    if (anchor?.row.isConnected && element.contains(anchor.row)) {
+      element.scrollTop += anchor.row.getBoundingClientRect().top - anchor.top
+    } else if (!initialScrollDoneRef.current || shouldStickToBottomRef.current || newOwnMessage) {
+      element.scrollTop = element.scrollHeight
+      shouldStickToBottomRef.current = true
+    }
+    initialScrollDoneRef.current = true
+    lastVisibleMessageRef.current = last.id
+  }, [mensagens, meuId, visualViewportState.height, visualViewportState.keyboardOpen])
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.visualViewport) return undefined
 
     const viewport = window.visualViewport
+    let pendingFrame = 0
     const updateViewport = () => {
+      pendingFrame = 0
       const height = Math.max(320, Math.round(viewport.height || window.innerHeight || 0))
       const offsetTop = Math.max(0, Math.round(viewport.offsetTop || 0))
       const width = Math.round(viewport.width || window.innerWidth || 0)
@@ -484,21 +618,20 @@ export default function ChatMensagens({
           : { height, offsetTop, keyboardOpen }
       ))
 
-      if (keyboardOpen) {
-        requestAnimationFrame(() => {
-          if (chatRef.current) chatRef.current.scrollTop = chatRef.current.scrollHeight
-        })
-      }
+    }
+    const queueViewport = () => {
+      if (!pendingFrame) pendingFrame = requestAnimationFrame(updateViewport)
     }
 
     updateViewport()
-    viewport.addEventListener('resize', updateViewport)
-    viewport.addEventListener('scroll', updateViewport)
-    window.addEventListener('orientationchange', updateViewport)
+    viewport.addEventListener('resize', queueViewport)
+    viewport.addEventListener('scroll', queueViewport)
+    window.addEventListener('orientationchange', queueViewport)
     return () => {
-      viewport.removeEventListener('resize', updateViewport)
-      viewport.removeEventListener('scroll', updateViewport)
-      window.removeEventListener('orientationchange', updateViewport)
+      cancelAnimationFrame(pendingFrame)
+      viewport.removeEventListener('resize', queueViewport)
+      viewport.removeEventListener('scroll', queueViewport)
+      window.removeEventListener('orientationchange', queueViewport)
     }
   }, [])
 
@@ -530,69 +663,112 @@ export default function ChatMensagens({
   }, [conversationContextKind, meuId, pedido, pedidoId])
 
   useEffect(() => {
-    if (!pedidoId || !meuId) return
+    const account = auth.currentUser
+    if (!pedidoId || !meuId || account?.uid !== meuId) return
     let active = true
-    let chats = {}
-    let legacyMessages = {}
-    let chatsReady = false
-    let legacyReady = false
+    let frame = 0
+    let observedChat
+    let observedLegacy
+    const roots = {
+      chats: ref(database, `chats/${pedidoId}`),
+      mensagens: ref(database, `mensagens/${pedidoId}`),
+    }
+    const sources = { chats: emptyChatHistorySource(), mensagens: emptyChatHistorySource() }
+    const session = {
+      roots, sources, loading: false,
+      current: () => active && auth.currentUser === account,
+      publish: () => {
+        if (!frame && session.current()) frame = requestAnimationFrame(publish)
+      },
+    }
+    historySessionRef.current = session
 
     const publish = () => {
-      if (!active || auth.currentUser?.uid !== meuId) return
-      const lista = normalizeAndMergeChatMessages(chats, legacyMessages, 80)
-      setMensagens(lista)
-      if (chatsReady && legacyReady) observeChatMessages(meuId, pedidoId, outroId, lista)
-
-      requestAnimationFrame(() => {
-        if (!active) return
-        try {
-          const ultima = lista[lista.length - 1]
-          const ultimaFoiMinha = String(ultima?.userId || '') === String(meuId || '')
-          const deveRolar = !initialScrollDoneRef.current || shouldStickToBottomRef.current || ultimaFoiMinha
-
-          if (chatRef.current && deveRolar) {
-            chatRef.current.scrollTop = chatRef.current.scrollHeight
-            shouldStickToBottomRef.current = true
-          }
-          initialScrollDoneRef.current = true
-        } catch {}
+      frame = 0
+      if (!session.current()) return
+      const { chats, mensagens: legacy } = sources
+      const ready = chats.ready && legacy.ready
+      const canLoadEarlier = Object.values(sources).some(chatHistoryPageRequest)
+      const messages = normalizeAndMergeChatMessages(
+        Object.fromEntries([...chats.older, ...chats.live]),
+        Object.fromEntries([...legacy.older, ...legacy.live]),
+        CHAT_RENDER_LIMIT,
+      )
+      setHistoryView({
+        messages, ready, uid: meuId, pedidoId, canLoadEarlier,
+        failed: chats.error || legacy.error,
+        atLimit: !canLoadEarlier && (chats.hasOlder || legacy.hasOlder),
       })
+      if (ready && (observedChat !== chats.live || observedLegacy !== legacy.live)) {
+        observedChat = chats.live
+        observedLegacy = legacy.live
+        const live = chats.older.length || legacy.older.length
+          ? normalizeAndMergeChatMessages(Object.fromEntries(chats.live), Object.fromEntries(legacy.live))
+          : messages
+        const sound = messageSoundRef.current
+        sound.observeChatMessages(meuId, pedidoId, sound.outroId, live)
+      }
     }
 
-    const offChats = onValue(
-      query(ref(database, `chats/${pedidoId}`), limitToLast(80)),
-      (snap) => {
-        chatsReady = true
-        chats = snap.val() || {}
-        publish()
+    const unsubscribe = Object.entries(roots).map(([name, root]) => onValue(
+      query(root, orderByKey(), limitToLast(CHAT_LIVE_PAGE_SIZE)),
+      (snapshot) => {
+        if (!session.current()) return
+        sources[name] = updateLiveChatHistory(sources[name], chatHistoryRecords(snapshot))
+        session.publish()
       },
       () => {
-        chatsReady = true
-        chats = {}
-        publish()
+        if (!session.current()) return
+        sources[name] = { ...emptyChatHistorySource(), ready: true, error: true }
+        session.publish()
       },
-    )
-    const offLegacy = onValue(
-      query(ref(database, `mensagens/${pedidoId}`), limitToLast(80)),
-      (snap) => {
-        legacyReady = true
-        legacyMessages = snap.val() || {}
-        publish()
-      },
-      () => {
-        legacyReady = true
-        legacyMessages = {}
-        publish()
-      },
-    )
+    ))
 
     return () => {
       active = false
-      offChats()
-      offLegacy()
-      observeChatMessages(meuId, pedidoId, outroId, null)
+      cancelAnimationFrame(frame)
+      historySessionRef.current = null
+      unsubscribe.forEach((off) => off())
+      const sound = messageSoundRef.current
+      sound.observeChatMessages(meuId, pedidoId, sound.outroId, null)
     }
-  }, [meuId, observeChatMessages, outroId, pedidoId])
+  }, [meuId, pedidoId])
+
+  async function carregarHistoricoAnterior() {
+    const session = historySessionRef.current
+    if (!session?.current() || session.loading) return
+    const requests = Object.entries(session.sources)
+      .map(([name, source]) => [name, chatHistoryPageRequest(source)])
+      .filter(([, request]) => request)
+    if (!requests.length) return
+
+    session.loading = true
+    setLoadingEarlier(true)
+    setEarlierFailed(false)
+    try {
+      const pages = await Promise.all(requests.map(async ([name, request]) => {
+        const snapshot = await get(query(session.roots[name], orderByKey(), endBefore(request.before), limitToLast(request.limit)))
+        return [name, request, chatHistoryRecords(snapshot)]
+      }))
+      if (!session.current()) return
+      const scroller = chatRef.current
+      if (scroller) {
+        const bounds = scroller.getBoundingClientRect()
+        const row = Array.from(scroller.querySelectorAll('[data-chat-message-row]'))
+          .find((item) => item.getBoundingClientRect().bottom > bounds.top)
+        if (row) historyAnchorRef.current = { row, top: row.getBoundingClientRect().top }
+      }
+      for (const [name, request, rows] of pages) {
+        session.sources[name] = appendOlderChatHistory(session.sources[name], request, rows)
+      }
+      session.publish()
+    } catch {
+      if (session.current()) setEarlierFailed(true)
+    } finally {
+      session.loading = false
+      if (session.current()) setLoadingEarlier(false)
+    }
+  }
 
   useEffect(() => {
     if (!pedido?.id || !meuId) return
@@ -1737,7 +1913,7 @@ export default function ChatMensagens({
           const element = event.currentTarget
           shouldStickToBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 96
         }}
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-smooth bg-[#f3f6fc] px-3 py-3 [scrollbar-gutter:stable] sm:px-5 sm:py-4"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[#f3f6fc] px-3 py-3 [scrollbar-gutter:stable] sm:px-5 sm:py-4"
       >
         {avisoAtendimentoVisivel ? (
           <div className="mb-2 flex justify-center sm:mb-3">
@@ -1760,7 +1936,29 @@ export default function ChatMensagens({
           </div>
         ) : null}
 
-        {mensagens.length === 0 ? (
+        {visibleHistory.failed ? (
+          <p role="status" className="mb-2 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-900">
+            Parte do histórico está indisponível. Reabra a conversa para tentar de novo.
+          </p>
+        ) : null}
+        {visibleHistory.canLoadEarlier ? (
+          <div className="mb-3 text-center">
+            <button type="button" onClick={() => void carregarHistoricoAnterior()} disabled={loadingEarlier}
+              className="min-h-11 rounded-full bg-white px-4 text-xs font-bold text-blue-800 disabled:opacity-60">
+              {loadingEarlier ? 'Carregando…' : 'Mostrar mensagens anteriores'}
+            </button>
+            {earlierFailed ? <p role="status" className="mt-1 text-xs text-rose-700">Falha ao carregar. Verifique a conexão e tente novamente.</p> : null}
+          </div>
+        ) : visibleHistory.atLimit ? (
+          <p className="mb-2 text-center text-xs text-slate-600">Limite de histórico exibido nesta abertura.</p>
+        ) : null}
+        {mensagens.length === 0 && !visibleHistory.ready ? (
+          <div role="status" aria-label="Carregando conversa" className="space-y-3 py-2">
+            {['w-3/5', 'ml-auto w-2/5', 'w-1/2'].map((width) => (
+              <div key={width} aria-hidden="true" className={`h-12 rounded-2xl bg-slate-200/80 ${width}`} />
+            ))}
+          </div>
+        ) : mensagens.length === 0 ? (
           <div className="grid h-full min-h-[150px] place-items-center text-center sm:min-h-[240px]">
             <div className="max-w-xs sm:max-w-sm">
               <div className="mx-auto grid h-11 w-11 place-items-center rounded-2xl border border-slate-200 bg-slate-50 text-xl sm:h-14 sm:w-14 sm:text-2xl">
@@ -1773,105 +1971,7 @@ export default function ChatMensagens({
             </div>
           </div>
         ) : (
-            <div>
-              {mensagens.map((msg, index) => {
-                const minha = Boolean(msg.userId && meuId && String(msg.userId) === String(meuId))
-                const sistema = msg.renderKind === 'event'
-                const hora = formatarHoraMensagem(msg.hora)
-                const anterior = mensagens[index - 1]
-                const proxima = mensagens[index + 1]
-                const dia = formatarDiaMensagem(msg.timestampMs)
-                const diaAnterior = formatarDiaMensagem(anterior?.timestampMs)
-                const mostrarDivisorDia = Boolean(dia && dia !== diaAnterior)
-                const divisorDia = mostrarDivisorDia ? (
-                  <div className={`${index === 0 ? '' : 'mt-3'} mb-2 flex items-center gap-2 sm:mb-3 sm:gap-4`}>
-                    <span className="h-px flex-1 bg-slate-200" />
-                    <span className="rounded-full bg-slate-50 px-2.5 py-0.5 text-[10px] font-black text-slate-600 sm:px-3 sm:py-1 sm:text-[11px]">{dia}</span>
-                    <span className="h-px flex-1 bg-slate-200" />
-                  </div>
-                ) : null
-                const autorAtual = String(msg.userId || msg.autorId || msg.autor || '')
-                const mensagemDeVoz = msg.anexo?.tipo === 'audio' || (!msg.anexo?.url && Boolean(msg.audio))
-                const mesmoAutorAnterior = Boolean(
-                  anterior
-                  && anterior.renderKind !== 'event'
-                  && String(anterior.userId || anterior.autorId || anterior.autor || '') === autorAtual
-                )
-                const mesmoAutorProximo = Boolean(
-                  proxima
-                  && proxima.renderKind !== 'event'
-                  && String(proxima.userId || proxima.autorId || proxima.autor || '') === autorAtual
-                )
-
-              if (sistema) {
-                const chip = compactSystemChip(msg)
-                return (
-                  <Fragment key={msg.id}>
-                    {divisorDia}
-                    <motion.div
-                      initial={reduzirMovimento ? false : { opacity: 0, y: 8 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={reduzirMovimento ? { duration: 0 } : { duration: 0.2 }}
-                      className={`${index === 0 || mostrarDivisorDia ? '' : 'mt-2.5'} flex justify-center`}
-                    >
-                      <div className="inline-flex max-w-[94%] items-center gap-1.5 rounded-full border border-emerald-400/20 bg-emerald-500/[0.09] px-2.5 py-1 text-[10px] font-bold leading-tight text-emerald-800 sm:max-w-[72%] sm:px-3 sm:py-1.5 sm:text-[11px]">
-                        <span className="shrink-0 text-emerald-700">{chip.icon}</span>
-                        <span className="break-words text-center">{chip.label}</span>
-                        {hora ? <span className="shrink-0 text-[10px] font-bold text-slate-500">{hora}</span> : null}
-                      </div>
-                    </motion.div>
-                  </Fragment>
-                )
-              }
-
-              return (
-                <Fragment key={msg.id}>
-                  {divisorDia}
-                  <motion.div
-                    initial={reduzirMovimento ? false : { opacity: 0, y: 10, scale: 0.98 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    transition={reduzirMovimento ? { duration: 0 } : { duration: 0.22, delay: Math.min(index * 0.018, 0.14), ease: 'easeOut' }}
-                    className={`flex items-end gap-2 ${index === 0 || mostrarDivisorDia ? '' : mesmoAutorAnterior ? 'mt-1.5' : 'mt-3'} ${minha ? 'justify-end' : 'justify-start'}`}
-                  >
-                  {!minha && !mesmoAutorProximo ? (
-                    <div className="mb-1 grid h-7 w-7 shrink-0 place-items-center overflow-hidden rounded-full border border-cyan-300/25 bg-gradient-to-br from-blue-700 to-violet-600 text-[10px] font-black text-white sm:h-8 sm:w-8 sm:text-xs">
-                      {outroFoto ? (
-                        <div className="h-full w-full bg-cover bg-center" style={{ backgroundImage: `url(${JSON.stringify(outroFoto)})` }} aria-hidden="true" />
-                      ) : outroInicial}
-                    </div>
-                  ) : !minha ? <div className="h-7 w-7 shrink-0 sm:h-8 sm:w-8" aria-hidden="true" /> : null}
-                  <div className={`min-w-0 max-w-[84%] sm:max-w-[70%] ${mensagemDeVoz ? 'w-[min(100%,260px)]' : ''} ${minha ? 'text-right' : 'text-left'}`}>
-                    {!mesmoAutorAnterior ? (
-                      <div className={`mb-1 px-1 text-[10px] font-black uppercase tracking-[0.08em] ${minha ? 'text-blue-800' : 'text-slate-600'}`}>
-                        {minha ? 'Você' : safeName(msg.autor, outroNome)}
-                      </div>
-                    ) : null}
-                    <div
-                      className={[
-                        'rounded-[18px] border text-slate-950',
-                        mensagemDeVoz ? 'px-1.5 py-0.5 sm:px-2' : 'px-3 py-2 sm:px-3.5',
-                         minha
-                          ? `${mesmoAutorAnterior ? 'rounded-tr-[9px]' : ''} ${mesmoAutorProximo ? 'rounded-br-[9px]' : 'rounded-br-[5px]'} border-blue-200/75 bg-[#e9eeff]`
-                          : `${mesmoAutorAnterior ? 'rounded-tl-[9px]' : ''} ${mesmoAutorProximo ? 'rounded-bl-[9px]' : 'rounded-bl-[5px]'} border-slate-200 bg-white`,
-                      ].join(' ')}
-                    >
-                      {msg.texto ? (
-                        <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[14px] leading-relaxed sm:text-base">{msg.texto}</div>
-                      ) : null}
-
-                      <MensagemAnexo anexo={msg.anexo} audioLegacy={msg.audio} duracao={msg.duracao} hora={hora} minha={minha} />
-
-                      {!mensagemDeVoz ? <div className={`mt-0.5 flex items-center gap-1 text-[10px] text-slate-600 ${minha ? 'justify-end' : 'justify-start'}`}>
-                        <span>{hora}</span>
-                        {minha ? <IconCheck className="h-3.5 w-3.5 text-blue-700" /> : null}
-                      </div> : null}
-                    </div>
-                  </div>
-                  </motion.div>
-                </Fragment>
-              )
-            })}
-          </div>
+          <ChatMessageTimeline mensagens={mensagens} meuId={meuId} outroFoto={outroFoto} outroInicial={outroInicial} outroNome={outroNome} />
         )}
       </div>
 

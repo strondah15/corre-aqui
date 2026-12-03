@@ -1,36 +1,22 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import {
   analyzeChatVoice, CHAT_VOICE_SPEEDS, claimChatVoicePlayback, formatChatVoiceTime, releaseChatVoicePlayback,
 } from '@/lib/chatVoice'
 
-let visibleAudio
-const pendingAnalysis = new WeakMap()
-
-function analyzeWhenVisible(element, analyze) {
-  if (typeof IntersectionObserver === 'undefined') return
-  visibleAudio ??= new IntersectionObserver((entries, observer) => {
-    for (const entry of entries) {
-      if (!entry.isIntersecting) continue
-      const run = pendingAnalysis.get(entry.target)
-      observer.unobserve(entry.target)
-      pendingAnalysis.delete(entry.target)
-      run?.()
-    }
-  })
-  pendingAnalysis.set(element, analyze)
-  visibleAudio.observe(element)
-  return () => {
-    visibleAudio.unobserve(element)
-    pendingAnalysis.delete(element)
-  }
-}
-
 const speedLabels = ['1×', '1,5×', '2×']
 
+const Waveform = memo(function Waveform({ peaks, filled }) {
+  return <div className="pointer-events-none flex h-full items-center justify-between gap-px" aria-hidden="true" data-voice-waveform="true">
+    {peaks.map((height, index) => (
+      <span key={index} className={`min-w-px flex-1 rounded-full ${index < filled ? 'bg-blue-700' : 'bg-slate-400'}`}
+        style={{ height: `${height * 86}%` }} />
+    ))}
+  </div>
+})
+
 export default function ChatAudioPlayer({ source, blob, seconds = 0, sentAt = '', sent = false }) {
-  const container = useRef(null)
   const audio = useRef(null)
   const objectUrl = useRef('')
   const pendingSeek = useRef(null)
@@ -57,10 +43,8 @@ export default function ChatAudioPlayer({ source, blob, seconds = 0, sentAt = ''
       })
     }
     analyzeNow.current = analyze
-    const unobserve = analyzeWhenVisible(container.current, analyze)
     return () => {
       controller.abort()
-      unobserve?.()
       playbackRequests.current++
       media.pause()
       releaseChatVoicePlayback(media)
@@ -123,6 +107,7 @@ export default function ChatAudioPlayer({ source, blob, seconds = 0, sentAt = ''
     const target = Math.min(total, Math.max(0, Number(positionValue)))
     const media = audio.current
     attach(media)
+    analyzeNow.current?.()
     if (media.readyState >= 1) {
       try { media.currentTime = target } catch { pendingSeek.current = target }
     } else {
@@ -137,7 +122,7 @@ export default function ChatAudioPlayer({ source, blob, seconds = 0, sentAt = ''
   const playLabel = playing ? 'Pausar áudio' : waiting ? 'Parar carregamento' : error ? 'Tentar reproduzir áudio novamente' : 'Reproduzir áudio'
 
   return (
-    <div ref={container} className="min-w-0 text-left" data-chat-audio-player="true">
+    <div className="min-w-0 text-left" data-chat-audio-player="true">
       <audio
         ref={audio}
         preload="none"
@@ -178,12 +163,7 @@ export default function ChatAudioPlayer({ source, blob, seconds = 0, sentAt = ''
         <div className="min-w-0 flex-1">
           <div className="relative h-7 rounded focus-within:outline-2 focus-within:outline-blue-700">
             {analysis ? (
-              <div className="pointer-events-none flex h-full items-center justify-between gap-px" aria-hidden="true" data-voice-waveform="true">
-                {analysis.peaks.map((height, index, values) => (
-                  <span key={index} className={`min-w-px flex-1 rounded-full ${index / values.length < progress ? 'bg-blue-700' : 'bg-slate-400'}`}
-                    style={{ height: `${height * 86}%` }} />
-                ))}
-              </div>
+              <Waveform peaks={analysis.peaks} filled={Math.ceil(progress * analysis.peaks.length)} />
             ) : (
               <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 overflow-hidden rounded-full bg-slate-300">
                 <div className="h-full bg-blue-700" style={{ width: `${progress * 100}%` }} />

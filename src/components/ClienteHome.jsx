@@ -4,6 +4,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CATEGORIES, categoryMatches, getCategoryById } from '@/constants/categories'
 import { getProfessionDisplayName, getProfessionSearchText, normalizeProfessionSearchText } from '@/constants/professions'
 import ListaProfissionais, { DirectoryModeSwitch } from './ListaProfissionais'
+import { useSessionViewCache } from '@/components/SessionViewContext'
 import { ListPanelSkeleton } from './LoadingSkeletons'
 import { buildProfessionalReputation } from '@/lib/professionalReputation'
 import { canAppearInPublicDirectory } from '@/lib/publicWorkProfile'
@@ -207,7 +208,7 @@ function ClienteMapBackdrop() {
 
       <div
         className="absolute inset-0 bg-cover bg-center opacity-100"
-        style={{ backgroundImage: "url('/cliente-home-map-bg-v3.png')" }}
+        style={{ backgroundImage: "url('/cliente-home-map-bg-v3.webp')" }}
       />
 
       <div className="absolute inset-0 bg-[radial-gradient(circle_at_18%_18%,rgba(255,255,255,.12),transparent_34%),linear-gradient(180deg,rgba(255,255,255,.12),rgba(255,255,255,.34)_78%,rgba(255,255,255,.72))]" />
@@ -951,11 +952,16 @@ export default function ClienteHome({
   onAgendar,
   onBackToMode,
 }) {
-  const [modo, setModo] = useState('corre') // corre | profissional
-  const [catId, setCatId] = useState('')
-  const [searchState, setSearchState] = useState({ uid: currentUid, value: '' })
+  const viewCache = useSessionViewCache()
+  const savedControls = () => currentUid ? viewCache?.get('directory-controls:' + currentUid) : null
+  const [modo, setModo] = useState(() => savedControls()?.modo || 'corre')
+  const [catId, setCatId] = useState(() => savedControls()?.catId || '')
+  const [searchState, setSearchState] = useState(() => ({ uid: currentUid, value: savedControls()?.busca || '' }))
   const busca = searchState.uid === currentUid ? searchState.value : ''
   const setBusca = (value) => setSearchState({ uid: currentUid, value })
+  useEffect(() => {
+    if (currentUid) viewCache?.set('directory-controls:' + currentUid, { modo, catId, busca }, 10 * 60_000)
+  }, [viewCache, currentUid, modo, catId, busca])
   function showSearchResults(event) {
     if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
     if (busca.trim()) document.getElementById('profissionais-corres')?.scrollIntoView({ block: 'start', behavior: 'smooth' })

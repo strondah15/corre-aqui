@@ -7,7 +7,7 @@ import { onAuthStateChanged } from 'firebase/auth'
 import { auth, database } from '@/lib/firebase'
 import { get, ref, update } from '@/lib/firebaseDebug'
 import InstallAppBanner from '@/components/InstallAppBanner'
-import { useNotificationFeed } from '@/components/NotificationFeedProvider'
+import { useNotificationActions } from '@/components/NotificationFeedProvider'
 import {
   ativarPushNotifications,
   getPushCapabilities,
@@ -94,7 +94,7 @@ function consumeOpenedPushEventId() {
 }
 
 export default function PWARegister() {
-  const { isActiveChat } = useNotificationFeed()
+  const { isActiveChat } = useNotificationActions()
   const router = useRouter()
   const [foregroundToast, setForegroundToast] = useState(null)
   const [pushPrompt, setPushPrompt] = useState(null)
@@ -144,7 +144,6 @@ export default function PWARegister() {
         setPushPromptError('')
         setAtivandoPush(false)
         setForegroundToast(null)
-        activeChatId.current = ''
         if (toastTimer.current) window.clearTimeout(toastTimer.current)
       }
 

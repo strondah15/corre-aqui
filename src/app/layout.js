@@ -5,6 +5,7 @@ import EventNotificationHost from "@/components/EventNotificationHost";
 import NotificationFeedProvider from "@/components/NotificationFeedProvider";
 import SubscriptionPaywallHost from "@/components/SubscriptionPaywallHost";
 import { TutorialProvider } from "@/components/tutorial/TutorialProvider";
+import AppLoginGate from "@/components/LoginGate";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -112,7 +113,7 @@ export default function RootLayout({ children }) {
           <PWARegister />
           <HideNextDevIndicatorMobile />
           <TutorialProvider>
-            {children}
+            <AppLoginGate>{children}</AppLoginGate>
           </TutorialProvider>
           <EventNotificationHost />
         </NotificationFeedProvider>

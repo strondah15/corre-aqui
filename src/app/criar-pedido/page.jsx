@@ -2,7 +2,6 @@
 
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
-import LoginGate from '@/components/LoginGate'
 import ModalIA from '@/components/ModalIA'
 import LogoCorreAqui from '@/components/LogoCorreAqui'
 
@@ -69,9 +68,5 @@ function CriarPedidoEntrada() {
 }
 
 export default function CriarPedidoPage() {
-  return (
-    <LoginGate>
-      <CriarPedidoEntrada />
-    </LoginGate>
-  )
+  return <CriarPedidoEntrada />
 }

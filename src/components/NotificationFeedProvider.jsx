@@ -19,6 +19,13 @@ const emptyFeed = Object.freeze({
   legacyStatus: 'loading', modernStatus: 'loading', preferences: null,
 })
 const FeedContext = createContext(null)
+const ActionsContext = createContext(null)
+const emptyActions = {
+  changeSound: async () => false, previewSound: async () => false,
+  observeOpenOrders: () => {}, isActiveChat: () => false,
+  changeChatEffects: async () => false, observeChatMessages: () => {},
+  beginChatCapture: () => ({ ready: Promise.resolve(), release: () => {} }), playChatEffect: () => {},
+}
 
 function currentChatId() {
   return /^\/chat\/([A-Za-z0-9_-]+)\/?$/.exec(window.location.pathname)?.[1] || ''
@@ -29,17 +36,13 @@ export function notificationFeedWindow(entries, limit) {
 }
 
 export function useNotificationFeed(expectedUid) {
-  const runtime = useContext(FeedContext)
-  if (!runtime) {
-    return {
-      feed: emptyFeed, changeSound: async () => false, previewSound: async () => false,
-      observeOpenOrders: () => {}, isActiveChat: () => false,
-      changeChatEffects: async () => false, observeChatMessages: () => {},
-      beginChatCapture: () => ({ ready: Promise.resolve(), release: () => {} }), playChatEffect: () => {},
-    }
-  }
-  const { feed, ...actions } = runtime
+  const feed = useContext(FeedContext) || emptyFeed
+  const actions = useNotificationActions()
   return { ...actions, feed: expectedUid !== undefined && expectedUid !== feed.uid ? emptyFeed : feed }
+}
+
+export function useNotificationActions() {
+  return useContext(ActionsContext) || emptyActions
 }
 
 export default function NotificationFeedProvider({ children }) {
@@ -162,11 +165,11 @@ export default function NotificationFeedProvider({ children }) {
   const isActiveChat = useCallback((id) => Boolean(id && (mentionsChat.current || currentChatId()) === id), [])
   const beginChatCapture = useCallback((uid) => {
     const session = runtimeRef.current
-    return session?.user.uid === uid ? session.sound.beginChatCapture() : null
+    return session?.isCurrent() && session.user.uid === uid ? session.sound.beginChatCapture() : null
   }, [])
   const playChatEffect = useCallback((uid, name) => {
     const session = runtimeRef.current
-    if (session?.user.uid === uid) session.sound.playChatEffect(name)
+    if (session?.isCurrent() && session.user.uid === uid) session.sound.playChatEffect(name)
   }, [])
   const observeChatMessages = useCallback((uid, chatId, counterpart, messages) => {
     const session = runtimeRef.current
@@ -197,11 +200,13 @@ export default function NotificationFeedProvider({ children }) {
     })))
   }, [])
 
-  const value = useMemo(() => ({
-    feed: user && snapshot.user === user ? snapshot : emptyFeed,
+  const actions = useMemo(() => ({
     changeSound, previewSound, isActiveChat, observeOpenOrders,
     changeChatEffects, beginChatCapture, playChatEffect, observeChatMessages,
-  }), [changeSound, isActiveChat, observeOpenOrders, previewSound, changeChatEffects, beginChatCapture, playChatEffect, observeChatMessages, snapshot, user])
+  }), [changeSound, isActiveChat, observeOpenOrders, previewSound, changeChatEffects, beginChatCapture, playChatEffect, observeChatMessages])
 
-  return <FeedContext.Provider value={value}>{children}</FeedContext.Provider>
+  const feed = user && snapshot.user === user && auth.currentUser === user ? snapshot : emptyFeed
+  return <ActionsContext.Provider value={actions}>
+    <FeedContext.Provider value={feed}>{children}</FeedContext.Provider>
+  </ActionsContext.Provider>
 }

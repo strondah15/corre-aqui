@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { auth, database } from '@/lib/firebase'
 import { onAuthStateChanged } from 'firebase/auth'
@@ -14,10 +15,12 @@ import {
 import {
   AUTH_STARTUP_TIMEOUT_MS,
   shouldFinishAuthStartup,
+  usesAppLoginGate,
 } from '@/lib/authStartup'
 
 import LogoCorreAqui from '@/components/LogoCorreAqui'
 import SplashScreen from '@/components/SplashScreen'
+import { SessionViewProvider } from '@/components/SessionViewContext'
 import { perfilMinimoCompleto } from '@/lib/perfilCadastro'
 import { getUserOnlinePreference, startPresence, updateOwnPresence } from '@/lib/presence'
 import { buildBasicUserSyncPayload } from '@/lib/userProfileSync'
@@ -87,7 +90,7 @@ function debugPresence(message, data = {}) {
 
 async function salvarUsuarioBasico(user) {
   if (!user?.uid) return {}
-  const sessionIsCurrent = () => auth.currentUser?.uid === user.uid
+  const sessionIsCurrent = () => auth.currentUser === user
 
   try {
     debugPresence('uid atual', user.uid)
@@ -211,8 +214,12 @@ async function salvarUsuarioBasico(user) {
   }
 }
 
-export default function LoginGate({ children }) {
+export default function AppLoginGate({ children }) {
   const pathname = usePathname()
+  return usesAppLoginGate(pathname) ? <LoginGate pathname={pathname}>{children}</LoginGate> : children
+}
+
+function LoginGate({ pathname, children }) {
   const pularVinheta = String(pathname || '').startsWith('/chat/')
   const authResolvidoRef = useRef(false)
   const redirectResolvidoRef = useRef(false)
@@ -229,7 +236,7 @@ export default function LoginGate({ children }) {
   const [splashClosing, setSplashClosing] = useState(false)
   const [splashDone, setSplashDone] = useState(pularVinheta || vinhetaJaRodouNoRuntime)
 
-  const uid = user?.uid || ''
+  const uid = user && auth.currentUser === user ? user.uid : ''
   const aguardandoEntrada = authLoading
   const splashReadyToClose = splashMinDone && !aguardandoEntrada
   const renderDestino = !splashDone ? 'splash' : aguardandoEntrada ? 'loading' : !uid ? 'login' : 'app'
@@ -300,6 +307,7 @@ export default function LoginGate({ children }) {
   }, [splashDone, splashReadyToClose])
 
   const aplicarUsuario = useCallback(async (firebaseUser) => {
+    if (firebaseUser?.uid && auth.currentUser !== firebaseUser) return
     if (!firebaseUser?.uid) {
       debugAuth('aplicarUsuario:null', { motivo: 'onAuthStateChanged sem user' })
       authenticatedUidRef.current = ''
@@ -344,6 +352,7 @@ export default function LoginGate({ children }) {
     if (
       authenticatedUidRef.current !== firebaseUser.uid
       || auth.currentUser?.uid !== firebaseUser.uid
+      || auth.currentUser !== firebaseUser
     ) {
       debugAuth('perfil:sincronizacao-descartada', {
         uid: firebaseUser.uid,
@@ -467,7 +476,7 @@ export default function LoginGate({ children }) {
 
       let firebaseUser = authUserFromListener
 
-      if (!firebaseUser?.uid && (authenticatedUidRef.current || isGoogleRedirectPending())) {
+      if (!firebaseUser?.uid && isGoogleRedirectPending()) {
         debugAuth('onAuthStateChanged:null-aguardando', {
           motivo: authenticatedUidRef.current
             ? 'null recebido depois de uid valido'
@@ -547,6 +556,8 @@ export default function LoginGate({ children }) {
 
     return () => {
       active = false
+      authenticatedUidRef.current = ''
+      syncUsuarioRef.current = { uid: '', promise: null }
       if (startupTimer !== null) window.clearTimeout(startupTimer)
       off()
     }
@@ -594,7 +605,9 @@ export default function LoginGate({ children }) {
   }
 
   if (aguardandoEntrada) {
-    return <main data-install-banner-block="auth-transition" className="min-h-[100dvh] bg-[linear-gradient(135deg,#0b73ff_0%,#19b7c8_44%,#ffe36b_100%)]" aria-busy="true" />
+    return <main data-install-banner-block="auth-transition" className="grid min-h-[100dvh] place-items-center bg-[linear-gradient(135deg,#0b73ff_0%,#19b7c8_44%,#ffe36b_100%)]" aria-busy="true">
+      <p role="status" className="rounded-2xl bg-white px-5 py-3 text-sm font-semibold text-blue-950">Restaurando sua sessão…</p>
+    </main>
   }
 
   if (!uid) {
@@ -653,14 +666,14 @@ export default function LoginGate({ children }) {
           </div>
 
           <div className="mt-4 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] font-bold text-slate-500">
-            <a href="/termos" className="transition hover:text-blue-700">Termos</a>
-            <a href="/privacidade" className="transition hover:text-blue-700">Privacidade</a>
-            <a href="/seguranca" className="transition hover:text-blue-700">Segurança</a>
+            <Link href="/termos" prefetch={false} className="transition-colors hover:text-blue-700">Termos</Link>
+            <Link href="/privacidade" prefetch={false} className="transition-colors hover:text-blue-700">Privacidade</Link>
+            <Link href="/seguranca" prefetch={false} className="transition-colors hover:text-blue-700">Segurança</Link>
           </div>
         </div>
       </main>
     )
   }
 
-  return <>{children}</>
+  return <SessionViewProvider key={uid}>{children}</SessionViewProvider>
 }

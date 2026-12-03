@@ -6,13 +6,12 @@ import { onAuthStateChanged } from 'firebase/auth'
 import { onValue, ref } from '@/lib/firebaseDebug'
 import { auth, database } from '@/lib/firebase'
 import { getOnlineTimestamp, isOnlineRecente } from '@/lib/presence'
-import LoginGate from '@/components/LoginGate'
 import ChatMensagens from '@/components/ChatMensagens'
 import { ChatScreenSkeleton } from '@/components/LoadingSkeletons'
 import { isServiceContactActiveStatus, isServiceParticipant } from '@/lib/serviceContactPolicy'
 import { requestAuthorizedServiceContact } from '@/lib/serviceContacts'
 import { isPrivateAttendanceStatus } from '@/lib/attendanceState'
-import { getChatOriginFromContext, getChatReturnHref } from '@/lib/chatNavigation'
+import { canGoBackToChatOrigin, getChatOriginFromContext, getChatReturnHref } from '@/lib/chatNavigation'
 
 const LIST_STATE_PREFIX = 'correAqui:listState:v2'
 const LIST_RETURN_FLAG = 'correAqui:returningToList'
@@ -121,6 +120,7 @@ function ChatPageContent() {
     const effectUid = authUser.uid
     let active = true
     let offSource = null
+    const controller = new AbortController()
 
     const isCurrentSession = () => active && auth.currentUser?.uid === effectUid
     const reportSourceError = (operation, path, error) => {
@@ -149,6 +149,7 @@ function ChatPageContent() {
 
         const response = await fetch(contextPath, {
           method: 'POST',
+          signal: controller.signal,
           headers: {
             Authorization: `Bearer ${idToken}`,
             'Content-Type': 'application/json',
@@ -194,6 +195,7 @@ function ChatPageContent() {
 
     return () => {
       active = false
+      controller.abort()
       offSource?.()
     }
   }, [authUser?.uid, pedidoId, setPedido, setPrivateRequest, setSourceStatus])
@@ -244,20 +246,13 @@ function ChatPageContent() {
     if (origin === 'cliente' || origin === 'corre') {
       const stateKey = `${LIST_STATE_PREFIX}:${origin}`
       try {
-        if (sessionStorage.getItem(stateKey)) {
-          if (process.env.NODE_ENV !== 'production') console.time('back-list')
-          sessionStorage.setItem(LIST_RETURN_FLAG, stateKey)
-          router.replace(returnHref, { scroll: false })
-          return
-        }
-      } catch {}
-
-      try {
+        if (sessionStorage.getItem(stateKey) && process.env.NODE_ENV !== 'production') console.time('back-list')
         sessionStorage.setItem(LIST_RETURN_FLAG, stateKey)
       } catch {}
     }
 
-    router.replace(returnHref, { scroll: false })
+    if (canGoBackToChatOrigin(window.navigation, window.location, returnHref)) router.back()
+    else router.replace(returnHref, { scroll: false })
   }, [router, searchParams])
 
   const meuNome = pickNome(
@@ -421,9 +416,5 @@ function ChatPageContent() {
 }
 
 export default function ChatPedidoPage() {
-  return (
-    <LoginGate>
-      <ChatPageContent />
-    </LoginGate>
-  )
+  return <ChatPageContent />
 }

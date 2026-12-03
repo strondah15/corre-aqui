@@ -1,9 +1,19 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import sharp from 'sharp'
 
 const modeGate = await readFile(new URL('../src/components/ModoGate.jsx', import.meta.url), 'utf8')
 
-assert.match(modeGate, /src="\/corre-logo-mark\.png"/, 'a tela preserva a marca original com o corredor dentro do pin')
+assert.match(modeGate, /src="\/corre-logo-mark\.webp"/, 'a tela carrega a versão comprimida da marca original')
+const mark = async (extension) => {
+  const file = await readFile(new URL('../public/corre-logo-mark.' + extension, import.meta.url))
+  const { data, info } = await sharp(file).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] === 0) data.fill(0, i, i + 3)
+  }
+  return { width: info.width, height: info.height, data }
+}
+assert.deepEqual(await mark('webp'), await mark('png'), 'dimensões e pixels visíveis da marca permanecem idênticos')
 assert.match(modeGate, /Como voc&ecirc; quer usar o Corre Aqui\?/, 'o titulo aprovado esta presente')
 assert.match(modeGate, /Escolha como deseja continuar/, 'o subtitulo aprovado esta presente')
 

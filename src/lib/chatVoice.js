@@ -70,7 +70,20 @@ export function analyzeChatVoice({ source, blob, signal }) {
     if (signal.aborted || (blob ? blob.size > CHAT_ATTACHMENT_MAX_BYTES : !source?.analysisAllowed)) return null
     const OfflineContext = globalThis.OfflineAudioContext || globalThis.webkitOfflineAudioContext
     if (!OfflineContext) return null
-    const bytes = blob ? await blob.arrayBuffer() : Uint8Array.from(atob(source.url.slice(source.offset)), (c) => c.charCodeAt(0)).buffer
+    let bytes
+    if (blob) {
+      bytes = await blob.arrayBuffer()
+    } else {
+      const encoded = source.url.slice(source.offset)
+      if (typeof Uint8Array.fromBase64 === 'function') {
+        bytes = Uint8Array.fromBase64(encoded).buffer
+      } else {
+        const decoded = atob(encoded)
+        const result = new Uint8Array(decoded.length)
+        for (let index = 0; index < decoded.length; index++) result[index] = decoded.charCodeAt(index)
+        bytes = result.buffer
+      }
+    }
     if (signal.aborted) return null
     const buffer = await new OfflineContext(1, 1, 8_000).decodeAudioData(bytes)
     if (signal.aborted || !Number.isFinite(buffer.duration) || buffer.duration <= 0) return null

@@ -24,9 +24,11 @@ for (const requiredClass of ['relative', 'z-[1]', 'isolate']) {
 
 assert.equal(
   [...loginSource.matchAll(/<main className=\{LOGIN_PAGE_CLASS_NAME\}>/g)].length,
-  2,
-  'restauracao de sessao e formulario devem usar a mesma camada protegida'
+  1,
+  'a restauração de sessão mantém a caixa de login na mesma camada protegida'
 )
+assert.match(loginSource, /disabled=\{loading \|\| checking\}/)
+assert.match(loginSource, /aria-busy=\{loading \|\| checking\}/)
 assert.doesNotMatch(loginClassName, /(?:^|\s)(?:opacity|brightness|filter)-/)
 assert.doesNotMatch(loginSource, /className=["'][^"']*\bfixed\b/)
 

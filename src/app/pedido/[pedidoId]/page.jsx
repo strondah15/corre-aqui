@@ -5,7 +5,6 @@ import dynamic from 'next/dynamic'
 import { useParams, useRouter, useSearchParams } from 'next/navigation'
 import { onAuthStateChanged } from 'firebase/auth'
 import { get, onValue, ref, serverTimestamp, update } from '@/lib/firebaseDebug'
-import LoginGate from '@/components/LoginGate'
 import { getCategoryById } from '@/constants/categories'
 import { auth, database } from '@/lib/firebase'
 import { isOnlineRecente } from '@/lib/presence'
@@ -263,7 +262,7 @@ function MiniMapPreview({ onOpen, disabled }) {
         className="absolute inset-0 opacity-90"
         style={{
           backgroundImage:
-            "linear-gradient(180deg, rgba(255,255,255,.22), rgba(239,246,255,.5)), url('/cliente-home-map-bg-v3.png')",
+            "linear-gradient(180deg, rgba(255,255,255,.22), rgba(239,246,255,.5)), url('/cliente-home-map-bg-v3.webp')",
           backgroundSize: 'cover',
           backgroundPosition: 'center',
         }}
@@ -824,9 +823,5 @@ function PedidoDetalhe() {
 }
 
 export default function PedidoPage() {
-  return (
-    <LoginGate>
-      <PedidoDetalhe />
-    </LoginGate>
-  )
+  return <PedidoDetalhe />
 }

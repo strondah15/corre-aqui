@@ -1,0 +1,375 @@
+// Run against a locally served production build. Uses a fresh Chrome profile and loopback only.
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
+import { createServer, request as httpRequest } from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { browserFixtureResponse, browserFixtureSource } from './lib/benchmark-browser-fixture.mjs'
+
+const targetOrigin = new URL(process.argv[2] ?? 'http://127.0.0.1:3310')
+const cycles = Number(process.argv[3] ?? 50)
+const enduranceMinutes = Number(process.argv[4] ?? 0)
+const useFixture = process.env.CORRE_PERF_LOCAL_FIXTURE === '1'
+assert.match(targetOrigin.origin, /^http:\/\/127\.0\.0\.[12]:\d+$/)
+assert.equal(targetOrigin.href, `${targetOrigin.origin}/`)
+assert.ok(Number.isInteger(cycles) && cycles >= 1 && cycles <= 200)
+assert.ok(Number.isInteger(enduranceMinutes) && enduranceMinutes >= 0 && enduranceMinutes <= 30)
+
+async function until(check, label, timeout = 35_000) {
+  const end = Date.now() + timeout
+  do {
+    const result = await check().catch(() => null)
+    if (result) return result
+    await delay(110)
+  } while (Date.now() < end)
+  throw new Error(`Tempo excedido: ${label}`)
+}
+
+function connect(url) {
+  const ws = new WebSocket(url)
+  const ready = new Promise((resolve, reject) => {
+    ws.addEventListener('open', resolve, { once: true })
+    ws.addEventListener('error', reject, { once: true })
+  })
+  const pending = new Map()
+  const listeners = new Map()
+  let sequence = 0
+
+  ws.addEventListener('message', ({ data }) => {
+    const message = JSON.parse(data)
+    const done = pending.get(message.id)
+    if (done) {
+      pending.delete(message.id)
+      clearTimeout(done.timer)
+      if (message.error) done.reject(new Error(`${done.method}: ${message.error.message}`))
+      else done.resolve(message.result)
+      return
+    }
+    listeners.get(message.method)?.(message.params)
+  })
+  ws.addEventListener('close', () => {
+    for (const pendingCommand of pending.values()) {
+      clearTimeout(pendingCommand.timer)
+      pendingCommand.reject(new Error(`Conexão CDP encerrada: ${pendingCommand.method}`))
+    }
+    pending.clear()
+  })
+
+  return {
+    async send(method, params = {}) {
+      await ready
+      return new Promise((resolve, reject) => {
+        const id = ++sequence
+        const timer = setTimeout(() => {
+          pending.delete(id)
+          reject(new Error(`Tempo excedido em CDP: ${method}`))
+        }, 15_000)
+        pending.set(id, { method, timer, resolve, reject })
+        ws.send(JSON.stringify({ id, method, params }))
+      })
+    },
+    on(event, handler) { listeners.set(event, handler) },
+    close() { ws.close() },
+  }
+}
+
+function round(value) { return Number(value.toFixed(2)) }
+
+async function networkSwitch(target) {
+  let connected = true
+  const server = createServer((incoming, outgoing) => {
+    if (!connected || !incoming.url?.startsWith('/')) {
+      incoming.socket.destroy()
+      return
+    }
+    const upstream = httpRequest(target, {
+      path: incoming.url, method: incoming.method, headers: incoming.headers,
+    }, (response) => {
+      outgoing.writeHead(response.statusCode, response.headers)
+      response.pipe(outgoing)
+    })
+    upstream.on('error', () => outgoing.destroy())
+    outgoing.on('close', () => upstream.destroy())
+    incoming.pipe(upstream)
+  })
+  server.listen(0, target.hostname)
+  await once(server, 'listening')
+  return {
+    origin: new URL(`http://${target.hostname}:${server.address().port}`),
+    setConnected(value) { connected = value },
+    close() { server.closeAllConnections(); server.close() },
+  }
+}
+
+async function run() {
+  const tempRoot = await realpath(os.tmpdir())
+  const profile = await mkdtemp(path.join(tempRoot, 'corre-public-perf-'))
+  assert.equal(path.dirname(await realpath(profile)), tempRoot)
+  const chromePath = process.env.CHROME_PATH || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
+  // A nonworking proxy with explicit loopback bypass also isolates requests from workers.
+  const chrome = spawn(chromePath, [
+    '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+    '--disable-background-networking', '--disable-features=Translate,MediaRouter,OptimizationHints',
+    '--remote-debugging-port=0', '--proxy-server=http://127.0.0.1:4', '--proxy-bypass-list=127.0.0.1;127.0.0.2;localhost',
+    `--user-data-dir=${profile}`, 'about:blank',
+  ], { stdio: 'ignore', windowsHide: true })
+  let launchError
+  chrome.on('error', (error) => { launchError = error })
+  let cdp
+  let browser
+  let simulatedLink
+
+  try {
+    // CDP network emulation is scoped to the page. A loopback socket drop also reaches the worker.
+    simulatedLink = targetOrigin.hostname === '127.0.0.2' ? await networkSwitch(targetOrigin) : null
+    const origin = simulatedLink?.origin ?? targetOrigin
+    const active = await until(
+      async () => (await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).trim().split(/\r?\n/),
+      'inicializar o Chrome isolado', 20_000,
+    ).catch((error) => { throw launchError || error })
+    const endpoint = `127.0.0.1:${Number(active[0])}`
+    browser = connect(`ws://${endpoint}${active[1]}`)
+    const targets = await (await fetch(`http://${endpoint}/json/list`)).json()
+    cdp = connect(targets.find((target) => target.type === 'page').webSocketDebuggerUrl)
+
+    for (const domain of ['Page', 'Runtime', 'Network', 'Performance']) await cdp.send(`${domain}.enable`)
+    await cdp.send('Page.bringToFront')
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true })
+    await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 })
+    await cdp.send('Network.setCacheDisabled', { cacheDisabled: true })
+    const mobile = { offline: false, latency: 150, downloadThroughput: 200_000, uploadThroughput: 93_750, connectionType: 'cellular4g' }
+    const fast = { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }
+    await cdp.send('Network.emulateNetworkConditions', mobile)
+
+    const network = new Map()
+    const faults = { javascript: 0, localHttp4xx: 0, localHttp5xx: 0, externalAttempts: 0 }
+    const exceptionTypes = new Map()
+    const failedLocalPaths = new Map()
+    cdp.on('Runtime.exceptionThrown', ({ exceptionDetails }) => {
+      faults.javascript++
+      const type = exceptionDetails.exception?.className ?? 'unknown'
+      const symbol = /^ReferenceError: (\w+) is not defined\b/.exec(exceptionDetails.exception?.description ?? '')?.[1]
+      const label = symbol ? `${type} ${symbol}` : type
+      exceptionTypes.set(label, (exceptionTypes.get(label) ?? 0) + 1)
+    })
+    cdp.on('Network.requestWillBeSent', ({ requestId, request, type, timestamp }) => {
+      if (request.url.startsWith(`${origin.origin}/`)) {
+        network.set(requestId, { type, size: 0, start: timestamp, pathname: new URL(request.url).pathname })
+      }
+      else if (request.url.startsWith('http')) faults.externalAttempts++
+    })
+    cdp.on('Network.responseReceived', ({ requestId, response }) => {
+      if (!network.has(requestId)) return
+      if (response.status >= 500) faults.localHttp5xx++
+      else if (response.status >= 400) faults.localHttp4xx++
+      if (response.status >= 400) {
+        const pathname = new URL(response.url).pathname
+        if (/^\/api\/[a-z0-9/-]+$/.test(pathname)) {
+          const key = `${response.status} ${pathname}`
+          failedLocalPaths.set(key, (failedLocalPaths.get(key) ?? 0) + 1)
+        }
+      }
+    })
+    cdp.on('Network.loadingFinished', ({ requestId, encodedDataLength }) => {
+      const row = network.get(requestId)
+      if (row) row.size = encodedDataLength
+    })
+
+    await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] })
+    cdp.on('Fetch.requestPaused', ({ requestId, request }) => {
+      const fixtureResponse = useFixture ? browserFixtureResponse(request, origin.origin) : null
+      if (fixtureResponse) {
+        const responseHeaders = [
+          { name: 'content-type', value: 'application/json' },
+          { name: 'access-control-allow-origin', value: origin.origin },
+          { name: 'access-control-allow-headers', value: '*' },
+          { name: 'access-control-allow-methods', value: 'GET, POST, OPTIONS' },
+        ]
+        const body = Buffer.from(JSON.stringify(fixtureResponse)).toString('base64')
+        cdp.send('Fetch.fulfillRequest', { requestId, responseCode: 200, responseHeaders, body }).catch(() => {})
+        return
+      }
+      const local = request.url.startsWith(`${origin.origin}/`) || !/^https?:/.test(request.url)
+      const action = local ? 'Fetch.continueRequest' : 'Fetch.failRequest'
+      cdp.send(action, local ? { requestId } : { requestId, errorReason: 'BlockedByClient' }).catch(() => {})
+    })
+
+    if (useFixture) await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: browserFixtureSource(origin.origin) })
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `
+      globalThis.__correPerf = {
+        documentId: Math.random().toString(36), lcpMs: 0, cls: 0, longTasks: 0, longTaskMs: 0, interactions: [],
+        shiftWindow: { total: 0, start: 0, last: 0 },
+      }
+      const perf = globalThis.__correPerf
+      const observe = (type, callback, options = {}) => {
+        if (!PerformanceObserver.supportedEntryTypes.includes(type)) return
+        new PerformanceObserver((entries) => entries.getEntries().forEach(callback)).observe({ type, buffered: true, ...options })
+      }
+      observe('largest-contentful-paint', (entry) => { perf.lcpMs = entry.startTime })
+      observe('layout-shift', (entry) => {
+        if (entry.hadRecentInput) return
+        const window = perf.shiftWindow
+        if (!window.total || entry.startTime - window.last > 1000 || entry.startTime - window.start > 5000) {
+          window.start = entry.startTime
+          window.total = 0
+        }
+        window.last = entry.startTime
+        window.total += entry.value
+        perf.cls = Math.max(perf.cls, window.total)
+      })
+      observe('longtask', (entry) => { perf.longTasks++; perf.longTaskMs += entry.duration })
+      observe('event', (entry) => {
+        if (entry.interactionId && perf.interactions.length < 200) perf.interactions.push(entry.duration)
+      }, { durationThreshold: 16 })
+    ` })
+
+    const evaluate = async (expression, awaitPromise = false) => {
+      const { result, exceptionDetails } = await cdp.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise })
+      if (exceptionDetails) throw new Error('Avaliação no documento retornou erro')
+      return result.value
+    }
+    const navigate = (url) => cdp.send('Page.navigate', { url: `${origin.origin}${url}` })
+    const waitFor = (pathname) => until(() => evaluate(`location.pathname === ${JSON.stringify(pathname)} && document.readyState === 'complete' && document.body.innerText.length > 40`), `abrir ${pathname}`)
+    const afterPaint = () => evaluate('new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))', true)
+    const currentPerf = () => evaluate('globalThis.__correPerf')
+    const mem = async () => {
+      await cdp.send('HeapProfiler.collectGarbage')
+      const { metrics } = await cdp.send('Performance.getMetrics')
+      const wanted = ['JSHeapUsedSize', 'Nodes', 'JSEventListeners', 'Documents', 'Frames']
+      return Object.fromEntries(metrics.filter((entry) => wanted.includes(entry.name)).map(({ name, value }) => [name, value]))
+    }
+    async function cold(page, selector) {
+      network.clear()
+      await navigate(page)
+      await waitFor(page)
+      if (selector) {
+        await until(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)}))`), `renderizar ${page} com usuário sintético`)
+      }
+      await afterPaint()
+      await delay(1_250)
+      const data = await currentPerf()
+      const rows = [...network.values()]
+      const initialRequest = rows[0]?.start ?? 0
+      const largest = (type) => rows.filter((row) => row.type === type).sort((a, b) => b.size - a.size).slice(0, 4)
+        .map(({ pathname, size, start }) => ({ pathname, bytes: size, startMs: round((start - initialRequest) * 1_000) }))
+      return {
+        path: page, lcpMs: data.lcpMs ? round(data.lcpMs) : null, cls: round(data.cls), longTasks: data.longTasks,
+        fcpMs: await evaluate('performance.getEntriesByName("first-contentful-paint")[0]?.startTime ?? null'),
+        longTaskMs: round(data.longTaskMs), networkRequests: rows.length,
+        receivedBytes: rows.reduce((sum, row) => sum + row.size, 0),
+        javascriptBytes: rows.filter(({ type }) => type === 'Script').reduce((sum, { size }) => sum + size, 0),
+        imageBytes: rows.filter(({ type }) => type === 'Image').reduce((sum, { size }) => sum + size, 0),
+        largestImages: largest('Image'),
+        largestScripts: largest('Script'),
+        ...(useFixture ? { firebaseFixture: await evaluate('globalThis.__correFixture') } : {}),
+      }
+    }
+
+    const coldPages = useFixture
+      ? [await cold('/cliente', '#profissionais-corres'), await cold('/corre', 'button[aria-label="Trocar modo"]')]
+      : [await cold('/'), await cold('/login')]
+    // Warm stress exercise separates navigation cost from repeated slow-network downloads.
+    await cdp.send('Network.emulateNetworkConditions', fast)
+    await cdp.send('Network.setCacheDisabled', { cacheDisabled: false })
+    network.clear()
+    const heapBefore = await mem()
+    const navigationMs = []
+    const interactionMs = []
+    let documentChanges = 0
+    const stressStarted = performance.now()
+
+    async function step(pathname, action) {
+      const previous = await currentPerf()
+      const start = performance.now()
+      await action()
+      await waitFor(pathname)
+      await afterPaint()
+      navigationMs.push(performance.now() - start)
+      const current = await currentPerf()
+      if (previous.documentId !== current.documentId) documentChanges++
+      else interactionMs.push(...current.interactions.slice(previous.interactions.length))
+    }
+
+    for (let cycle = 0; !useFixture && cycle < cycles; cycle++) {
+      if (enduranceMinutes) {
+        const offset = (cycle / cycles) * enduranceMinutes * 60_000
+        await delay(Math.max(0, stressStarted + offset - performance.now()))
+      }
+      const destination = cycle % 2 === 0 ? '/termos' : '/privacidade'
+      await step(destination, async () => {
+        const point = await until(() => evaluate(`(() => {
+          const link = document.querySelector('a[href=${JSON.stringify(destination)}]');
+          if (!link) return null;
+          link.scrollIntoView({ block: 'nearest' });
+          const { x, y, width, height } = link.getBoundingClientRect();
+          return { x: x + width / 2, y: y + height / 2 };
+        })()`), `localizar link ${destination}`)
+        for (const [type, buttons] of [['mousePressed', 1], ['mouseReleased', 0]]) {
+          await cdp.send('Input.dispatchMouseEvent', { ...point, type, button: 'left', buttons, clickCount: 1 })
+        }
+      })
+      await step('/login', () => evaluate('void history.back()'))
+    }
+
+    if (enduranceMinutes) {
+      await delay(Math.max(0, stressStarted + enduranceMinutes * 60_000 - performance.now()))
+    }
+    const stressDuration = round(performance.now() - stressStarted)
+    const stressBytes = [...network.values()].reduce((sum, row) => sum + row.size, 0)
+    const heapWarm = await mem()
+    await cdp.send('Page.setWebLifecycleState', { state: 'frozen' })
+    await delay(300)
+    await cdp.send('Page.setWebLifecycleState', { state: 'active' })
+    await waitFor(useFixture ? '/corre' : '/login')
+    await cdp.send('Network.emulateNetworkConditions', { ...fast, offline: true })
+    const offlineStatus = await until(() => evaluate('!navigator.onLine'), 'detectar modo offline')
+    const offlineDocument = (await currentPerf()).documentId
+    await cdp.send('Network.emulateNetworkConditions', fast)
+    const onlineStatus = await until(() => evaluate('navigator.onLine'), 'detectar retorno online')
+    const sameDocumentAfterReconnect = offlineDocument === (await currentPerf()).documentId
+    const serviceWorker = await evaluate(`Boolean(navigator.serviceWorker?.controller)`)
+    let offlinePageShown = null
+    let onlineNavigationRecovered = null
+    if (!useFixture && simulatedLink) {
+      simulatedLink.setConnected(false)
+      await navigate('/seguranca?corre-perf-offline=1')
+      offlinePageShown = await until(() => evaluate('document.querySelector("h1")?.textContent === "Sem conexão"'), 'exibir aviso offline', 5000)
+        .catch(() => false)
+      simulatedLink.setConnected(true)
+      await navigate('/login')
+      onlineNavigationRecovered = await waitFor('/login')
+    }
+    const p = (values, percentile) => round(values.toSorted((a, b) => a - b)[Math.ceil(values.length * percentile) - 1] ?? 0)
+    console.log(JSON.stringify({
+      build: process.env.CORRE_PERF_BUILD_ID || 'not-specified', chrome: (await browser.send('Browser.getVersion')).product,
+      viewport: '390x844', cpuThrottle: 4, coldNetwork: '150 ms RTT, 1.6 Mbps download, 750 kbps upload',
+      environment: useFixture ? 'firebase-wire-fixture' : 'public-pages',
+      coldPages,
+      warmNavigation: useFixture ? null : { steps: navigationMs.length, durationMs: stressDuration, enduranceMinutes, receivedBytes: stressBytes,
+        documentChanges, p50Ms: p(navigationMs, .5), p95Ms: p(navigationMs, .95),
+        sameDocumentInteractionSamples: interactionMs.length, sampleP95Ms: interactionMs.length ? p(interactionMs, .95) : null },
+      heapAfterGc: { before: heapBefore, after: heapWarm },
+      connectivity: { freezeResume: true, offlineStatus, onlineStatus, sameDocumentAfterReconnect, serviceWorkerControlled: serviceWorker,
+        offlinePageShown, onlineNavigationRecovered },
+      faults: { ...faults, exceptionTypes: Object.fromEntries(exceptionTypes), failedLocalPaths: Object.fromEntries(failedLocalPaths) },
+    }, null, 2))
+  } finally {
+    simulatedLink?.close()
+    cdp?.close()
+    if (browser) {
+      await browser.send('Browser.close').catch(() => {})
+      browser.close()
+    }
+    if (chrome.pid && chrome.exitCode === null && chrome.signalCode === null) {
+      const closed = once(chrome, 'close')
+      chrome.kill()
+      await Promise.race([closed, delay(2_500)])
+    }
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {})
+  }
+}
+
+await run()

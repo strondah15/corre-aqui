@@ -7,3 +7,9 @@ export function shouldFinishAuthStartup({
 } = {}) {
   return Boolean(timedOut || (authResolved && redirectResolved))
 }
+
+export function usesAppLoginGate(pathname) {
+  const path = String(pathname || '').replace(/\/+$/, '') || '/'
+  return ['/', '/cliente', '/corre', '/corre/agenda', '/corre/inbox', '/corre/seguranca', '/criar-pedido', '/mapa'].includes(path)
+    || /^\/(?:chat|pedido)\/[^/]+$/.test(path)
+}

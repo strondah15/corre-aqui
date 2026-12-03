@@ -1,6 +1,7 @@
-const CACHE_NAME = 'corre-aqui-static-v5'
+const CACHE_NAME = 'corre-aqui-static-v6'
+const OFFLINE_PAGE = '/offline.html'
 const STATIC_ASSETS = [
-  '/',
+  OFFLINE_PAGE,
   '/manifest.webmanifest',
   '/favicon.png',
   '/apple-touch-icon.png',
@@ -10,6 +11,7 @@ const STATIC_ASSETS = [
   '/icons/corre-aqui-maskable-512.png',
   '/icons/corre-aqui-notification-96.png',
 ]
+const STATIC_ASSET_PATHS = new Set(STATIC_ASSETS)
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
 const IS_LOCAL_DEV = LOCAL_HOSTS.has(self.location.hostname)
 
@@ -229,7 +231,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))))
+      .then((keys) => Promise.all(keys.filter((key) => key.startsWith('corre-aqui-static-') && key !== CACHE_NAME).map((key) => caches.delete(key))))
       .then(() => initFirebaseMessaging())
       .then(() => self.clients.claim()),
   )
@@ -238,15 +240,22 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const { request } = event
   if (request.method !== 'GET') return
-  if (!request.url.startsWith(self.location.origin)) return
   if (IS_LOCAL_DEV) return
+  const url = new URL(request.url)
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return
 
   if (request.mode === 'navigate') {
-    event.respondWith(fetch(request).catch(() => caches.match('/')))
+    event.respondWith(fetch(request).catch(async () => {
+      const cached = await (await caches.open(CACHE_NAME)).match(OFFLINE_PAGE)
+      return cached || new Response('Sem conexão. Atualize a página quando a rede voltar.', {
+        status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      })
+    }))
     return
   }
 
-  event.respondWith(caches.match(request).then((cached) => cached || fetch(request)))
+  if (url.search || !STATIC_ASSET_PATHS.has(url.pathname)) return
+  event.respondWith(caches.open(CACHE_NAME).then((cache) => cache.match(request)).then((cached) => cached || fetch(request)))
 })
 
 self.addEventListener('push', (event) => {

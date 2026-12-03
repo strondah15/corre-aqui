@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { motion } from "framer-motion";
+import { MotionConfig, motion, useReducedMotion } from "framer-motion";
 import {
   MapContainer,
   TileLayer,
@@ -13,6 +13,13 @@ import {
 } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
+import { auth } from "@/lib/firebase";
+import { createMapNavigationSession, mapPoint, routeCoordinates } from "@/lib/mapNavigationResources";
+import { subscribeSessionEnding } from "@/lib/sessionLogout";
+
+const mapNavigation = createMapNavigationSession(auth, subscribeSessionEnding);
+const EMPTY_MARKERS = [];
+const DEFAULT_CENTER = [-22.9068, -43.1729];
 
 /* =========================================================
    Leaflet default icon fix (Next/SSR)
@@ -90,11 +97,7 @@ const neonDotIcons = {
    Utils
 ========================================================= */
 function isValidLoc(loc) {
-  return (
-    !!loc &&
-    Number.isFinite(Number(loc.lat)) &&
-    Number.isFinite(Number(loc.lng))
-  );
+  return Boolean(mapPoint(loc?.lat, loc?.lng));
 }
 
 function safeUrl(u) {
@@ -228,32 +231,139 @@ function getAvatarIcon({ fotoURL, emoji, kind }) {
 /* =========================================================
    Helper: fit + invalidate map on open / changes
 ========================================================= */
-function FitAndInvalidate({ open, start, dest, sheetHeight }) {
+function MapViewport({ owner, start, dest }) {
   const map = useMap();
 
   useEffect(() => {
-    if (!open) return;
-
-    const t = setTimeout(() => {
-      try {
-        map.invalidateSize(true);
-
-        if (start && dest) {
-          const bounds = L.latLngBounds([start, dest]);
-          map.fitBounds(bounds, { padding: [40, 40] });
-        } else if (dest) {
-          map.setView(dest, 16, { animate: true });
-        } else if (start) {
-          map.setView(start, 16, { animate: true });
-        }
-      } catch {}
-    }, 90);
-
-    return () => clearTimeout(t);
-  }, [open, map, start, dest, sheetHeight]);
+    const resources = mapNavigation.forUser(owner);
+    const key = [start?.join(",") || "", dest?.join(",") || ""].join(";");
+    const remember = () => {
+      if (!resources || mapNavigation.forUser(owner) !== resources) return;
+      const point = map.getCenter();
+      resources.saveCamera(key, { center: [point.lat, point.lng], zoom: map.getZoom() });
+    };
+    const frame = requestAnimationFrame(() => {
+      map.invalidateSize({ pan: false, debounceMoveend: true });
+      const previous = resources?.getCamera(key);
+      if (previous) {
+        map.setView(previous.center, previous.zoom, { animate: false });
+      } else if (start && dest) {
+        map.fitBounds(L.latLngBounds([start, dest]), { padding: [40, 40], animate: false });
+      } else if (dest || start) {
+        map.setView(dest || start, 16, { animate: false });
+      }
+      map.on("moveend", remember);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      map.off("moveend", remember);
+    };
+  }, [map, start, dest, owner]);
 
   return null;
 }
+
+const OnlineMarker = memo(function OnlineMarker({ marker, onClickUser }) {
+  const { fotoURL, avatarEmoji, lat, lng, nome, lastSeen } = marker;
+  const position = useMemo(() => [lat, lng], [lat, lng]);
+  const icon = fotoURL || avatarEmoji ? getAvatarIcon({ fotoURL, emoji: avatarEmoji }) : greenIcon;
+  const currentMarker = useRef(marker);
+  useEffect(() => { currentMarker.current = marker; }, [marker]);
+  const handlers = useMemo(() => ({ click: () => onClickUser?.(currentMarker.current) }), [onClickUser]);
+  return (
+    <Marker position={position} icon={icon} eventHandlers={handlers}>
+      <Popup>
+        <div className="text-[13px]">
+          <b>🟢 {nome}</b>
+          {lastSeen ? <div className="text-xs text-gray-600">lastSeen: {new Date(lastSeen).toLocaleTimeString()}</div> : null}
+        </div>
+      </Popup>
+    </Marker>
+  );
+});
+
+const MapSurface = memo(function MapSurface({ center, modoMapa, tileUrl, owner, start, dest, onlineMarkers, onClickUser, myUid, route }) {
+  return (
+    <MapContainer
+      center={center}
+      zoom={15}
+      className="h-full w-full"
+      preferCanvas={true}
+      style={{
+        filter:
+          modoMapa === "escuro"
+            ? "brightness(1.08) contrast(1.25) saturate(1.08)"
+            : "brightness(0.98) contrast(1.12) saturate(1.04)",
+        background: modoMapa === "escuro" ? "#020617" : "#eef2f7",
+      }}
+    >
+      <MapViewport owner={owner} start={start} dest={dest} />
+
+      <TileLayer
+        attribution="&copy; OpenStreetMap contributors &copy; CARTO"
+        url={tileUrl}
+      />
+
+      {/* ONLINE */}
+      {onlineMarkers.map((marker) => <OnlineMarker key={marker.id} marker={marker} onClickUser={onClickUser} />)}
+
+      {/* VOCÊ */}
+      {start && (
+        <Marker
+          position={start}
+          icon={neonDotIcons.me}
+          eventHandlers={{
+            click: () =>
+              onClickUser?.({
+                id: myUid,
+                nome: "Você",
+                cidade: "",
+                fotoURL: "",
+                avatarEmoji: "🧭",
+                profissional: null,
+              }),
+          }}
+        >
+          <Popup>
+            <div className="text-[13px]">
+              <b>Você</b>
+            </div>
+          </Popup>
+        </Marker>
+      )}
+
+      {/* DESTINO */}
+      {dest && (
+        <Marker
+          position={dest}
+          icon={neonDotIcons.dest}
+          eventHandlers={{
+            click: () =>
+              onClickUser?.({
+                id: "destino",
+                nome: "Destino",
+                cidade: "",
+                fotoURL: "",
+                avatarEmoji: "🎯",
+                profissional: null,
+              }),
+          }}
+        >
+          <Popup>
+            <div className="text-[13px]">
+              <b>Destino (pedido)</b>
+            </div>
+          </Popup>
+        </Marker>
+      )}
+
+      {/* ROTA */}
+      {route.length > 1 && (
+        <Polyline positions={route} weight={6} opacity={0.9} />
+      )}
+    </MapContainer>
+  );
+});
 
 /* =========================================================
    Component
@@ -271,7 +381,7 @@ export default function MapinhaModal({
   aceiteLocal,
   titulo = "Mapa",
   infoExtra,
-  onlineUsers = [],
+  onlineUsers = EMPTY_MARKERS,
   limitOnlineMarkers = 30,
   myUid = null,
 
@@ -281,6 +391,10 @@ export default function MapinhaModal({
   // mounted (evita SSR hydration com portal)
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
+  const reduceMotion = useReducedMotion();
+  const [sessionOwner] = useState(() => auth.currentUser);
+  const owner = sessionOwner === auth.currentUser ? sessionOwner : null;
+  const visible = Boolean(open && owner);
 
   // Preferência visual do mapa: claro / escuro
   const [modoMapa, setModoMapa] = useState("claro");
@@ -302,20 +416,20 @@ export default function MapinhaModal({
 
   // trava scroll do body quando aberto
   useEffect(() => {
-    if (!open) return;
+    if (!visible) return;
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
       document.body.style.overflow = prev;
     };
-  }, [open]);
+  }, [visible]);
 
-  const [route, setRoute] = useState([]);
-  const [distKm, setDistKm] = useState(null);
-  const [durMin, setDurMin] = useState(null);
+  const [routeResult, setRouteResult] = useState(null);
+  const [routeAttempt, setRouteAttempt] = useState(0);
   const [startLocal, setStartLocal] = useState(null);
   const [loadingStart, setLoadingStart] = useState(false);
   const [locationError, setLocationError] = useState("");
+  const locationRequest = useRef(null);
 
   const isMapaAoVivo = useMemo(() => !isValidLoc(pedidoLocal), [pedidoLocal]);
 
@@ -351,6 +465,10 @@ export default function MapinhaModal({
 
   // online freeze/live
   const [onlineSnapshot, setOnlineSnapshot] = useState([]);
+  const latestOnlineUsers = useRef(EMPTY_MARKERS);
+  useEffect(() => {
+    latestOnlineUsers.current = Array.isArray(onlineUsers) ? onlineUsers : EMPTY_MARKERS;
+  }, [onlineUsers]);
 
   // bottom sheet
   const SHEET_MIN = 80;
@@ -363,6 +481,8 @@ export default function MapinhaModal({
   const startHRef = useRef(SHEET_MID);
   const sheetHeightRef = useRef(SHEET_MID);
   const sheetScrollRef = useRef(null);
+  const dragFrameRef = useRef(null);
+  const nextDragHeightRef = useRef(null);
 
   const getMaxH = () => {
     const h = typeof window !== "undefined" ? window.innerHeight : 800;
@@ -393,11 +513,8 @@ export default function MapinhaModal({
 
   // ao abrir: reset + defaults
   useEffect(() => {
-    if (!open) return;
+    if (!visible) return;
 
-    setRoute([]);
-    setDistKm(null);
-    setDurMin(null);
     setStartLocal(null);
     setLoadingStart(false);
     setLocationError("");
@@ -420,7 +537,7 @@ export default function MapinhaModal({
     setOnlineSnapshot(Array.isArray(onlineUsers) ? onlineUsers : []);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    open,
+    visible,
     isMapaAoVivo,
     defaultShowOnline,
     defaultLiveMode,
@@ -429,19 +546,20 @@ export default function MapinhaModal({
 
   // resize -> resnap
   useEffect(() => {
-    if (!open) return;
+    if (!visible) return;
     const onResize = () => snapTo(sheet);
     onResize();
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, sheet]);
+  }, [visible, sheet]);
 
   // drag handlers
   const onDragStart = (clientY) => {
     draggingRef.current = true;
     startYRef.current = clientY;
     startHRef.current = sheetHeightRef.current;
+    nextDragHeightRef.current = null;
   };
 
   const onDragMove = (clientY) => {
@@ -462,13 +580,19 @@ export default function MapinhaModal({
     }
 
     const maxH = getMaxH();
-    const next = Math.min(maxH, Math.max(SHEET_MIN, startHRef.current + delta));
-    setSheetHeight(next);
+    nextDragHeightRef.current = Math.min(maxH, Math.max(SHEET_MIN, startHRef.current + delta));
+    if (dragFrameRef.current !== null) return;
+    dragFrameRef.current = requestAnimationFrame(() => {
+      dragFrameRef.current = null;
+      setSheetHeight(nextDragHeightRef.current);
+    });
   };
 
   const onDragEnd = () => {
     if (!draggingRef.current) return;
     draggingRef.current = false;
+    if (dragFrameRef.current !== null) cancelAnimationFrame(dragFrameRef.current);
+    dragFrameRef.current = null;
 
     const maxH = getMaxH();
     const midH = Math.min(SHEET_MID, maxH);
@@ -478,16 +602,13 @@ export default function MapinhaModal({
       { k: "mid", h: midH },
       { k: "max", h: maxH },
     ];
-    candidates.sort(
-      (a, b) =>
-        Math.abs(a.h - sheetHeightRef.current) -
-        Math.abs(b.h - sheetHeightRef.current),
-    );
+    const currentHeight = nextDragHeightRef.current ?? sheetHeightRef.current;
+    candidates.sort((a, b) => Math.abs(a.h - currentHeight) - Math.abs(b.h - currentHeight));
     snapTo(candidates[0].k);
   };
 
   useEffect(() => {
-    if (!open) return;
+    if (!visible) return;
 
     const mm = (e) => onDragMove(e.clientY);
     const mu = () => onDragEnd();
@@ -505,6 +626,9 @@ export default function MapinhaModal({
     window.addEventListener("touchcancel", tu);
 
     return () => {
+      if (dragFrameRef.current !== null) cancelAnimationFrame(dragFrameRef.current);
+      dragFrameRef.current = null;
+      draggingRef.current = false;
       window.removeEventListener("mousemove", mm);
       window.removeEventListener("mouseup", mu);
       window.removeEventListener("touchmove", tm);
@@ -512,56 +636,52 @@ export default function MapinhaModal({
       window.removeEventListener("touchcancel", tu);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [visible]);
 
   // live timer
   useEffect(() => {
-    if (!open) return;
+    if (!visible) return;
     if (!showOnline) return;
     if (!liveMode) return;
 
-    const id = setInterval(() => {
-      setOnlineSnapshot(Array.isArray(onlineUsers) ? onlineUsers : []);
-    }, 2200);
+    const sync = () => {
+      if (!document.hidden) setOnlineSnapshot(latestOnlineUsers.current);
+    };
+    const id = setInterval(sync, 2200);
+    document.addEventListener("visibilitychange", sync);
 
-    return () => clearInterval(id);
-  }, [open, showOnline, liveMode, onlineUsers]);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, [visible, showOnline, liveMode]);
 
   // freeze when liveMode off
   useEffect(() => {
-    if (!open) return;
+    if (!visible) return;
     if (!showOnline) return;
     if (liveMode) return;
 
     setOnlineSnapshot(Array.isArray(onlineUsers) ? onlineUsers : []);
-  }, [open, showOnline, liveMode, onlineUsers]);
+  }, [visible, showOnline, liveMode, onlineUsers]);
 
-  const pedidoOk = isValidLoc(pedidoLocal);
-  const aceiteOk = isValidLoc(aceiteLocal);
-  const startOk = isValidLoc(startLocal);
-
-  const start = useMemo(() => {
-    if (aceiteOk) return [Number(aceiteLocal.lat), Number(aceiteLocal.lng)];
-    if (startOk) return [Number(startLocal.lat), Number(startLocal.lng)];
-    return null;
-  }, [aceiteOk, aceiteLocal, startOk, startLocal]);
-
-  const dest = useMemo(() => {
-    if (!showPedido) return null;
-    return pedidoOk ? [Number(pedidoLocal.lat), Number(pedidoLocal.lng)] : null;
-  }, [showPedido, pedidoOk, pedidoLocal]);
+  const [startLat, startLng] = mapPoint(aceiteLocal?.lat, aceiteLocal?.lng)
+    || mapPoint(startLocal?.lat, startLocal?.lng) || EMPTY_MARKERS;
+  const [destLat, destLng] = (showPedido && mapPoint(pedidoLocal?.lat, pedidoLocal?.lng)) || EMPTY_MARKERS;
+  const start = useMemo(() => mapPoint(startLat, startLng), [startLat, startLng]);
+  const dest = useMemo(() => mapPoint(destLat, destLng), [destLat, destLng]);
 
   const center = useMemo(() => {
     if (start && dest)
       return [(start[0] + dest[0]) / 2, (start[1] + dest[1]) / 2];
     if (dest) return dest;
     if (start) return start;
-    return [-22.9068, -43.1729]; // RJ fallback
+    return DEFAULT_CENTER;
   }, [start, dest]);
 
   // normaliza online -> markers válidos + avatar + dedupe
   const onlineMarkers = useMemo(() => {
-    if (!showOnline) return [];
+    if (!showOnline) return EMPTY_MARKERS;
 
     const list = Array.isArray(onlineSnapshot) ? onlineSnapshot : [];
 
@@ -614,69 +734,54 @@ export default function MapinhaModal({
   /* =========================================================
      OSRM route (only if start + dest)
   ========================================================= */
+  const routeKey = routeCoordinates(start, dest);
   useEffect(() => {
-    if (!open) return;
-    const controller = new AbortController();
-
-    async function fetchRoute() {
-      setRoute([]);
-      setDistKm(null);
-      setDurMin(null);
-
-      if (!start || !dest) return;
-
-      try {
-        const url = `https://router.project-osrm.org/route/v1/driving/${start[1]},${start[0]};${dest[1]},${dest[0]}?overview=full&geometries=geojson`;
-        const res = await fetch(url, { signal: controller.signal });
-        const data = await res.json();
-
-        const r = data?.routes?.[0];
-        const coords = r?.geometry?.coordinates || [];
-        const latlng = coords.map(([lng, lat]) => [lat, lng]);
-
-        setRoute(latlng);
-        if (typeof r?.distance === "number") setDistKm(r.distance / 1000);
-        if (typeof r?.duration === "number") setDurMin(r.duration / 60);
-      } catch (e) {
-        if (e?.name === "AbortError") return;
-        console.warn("Falha ao buscar rota OSRM:", e);
+    if (!visible || !routeKey || !owner) return;
+    const resources = mapNavigation.forUser(owner);
+    if (!resources) return;
+    const request = resources.acquireRoute(routeKey);
+    let active = true;
+    const commit = (result) => {
+      if (active && mapNavigation.forUser(owner) === resources) {
+        setRouteResult({ owner, routeKey, routeAttempt, ...result });
       }
-    }
-
-    fetchRoute();
-    return () => controller.abort();
-  }, [open, start, dest]);
+    };
+    void request.promise.then((result) => commit(result), () => commit({ error: true }));
+    return () => {
+      active = false;
+      request.release();
+    };
+  }, [visible, routeKey, routeAttempt, owner]);
+  const currentRoute = routeResult?.owner === owner && routeResult?.routeKey === routeKey && routeResult?.routeAttempt === routeAttempt
+    ? routeResult : null;
+  const route = currentRoute?.positions || EMPTY_MARKERS;
+  const distKm = currentRoute?.distKm ?? null;
+  const durMin = currentRoute?.durMin ?? null;
 
   /* =========================================================
      Get user location
   ========================================================= */
-  async function usarMinhaLocalizacao() {
+  useEffect(() => () => { locationRequest.current = null; }, [visible]);
+
+  function usarMinhaLocalizacao() {
+    if (locationRequest.current || !owner) return;
+    if (!navigator.geolocation) {
+      setLocationError("Seu navegador não suporta localização.");
+      return;
+    }
+    const request = {};
+    locationRequest.current = request;
     setLoadingStart(true);
     setLocationError("");
-    try {
-      if (!navigator.geolocation) {
-        setLocationError("Seu navegador não suporta localização.");
-        return;
-      }
-
-      await new Promise((resolve, reject) => {
-        navigator.geolocation.getCurrentPosition(
-          (pos) => {
-            setStartLocal({
-              lat: pos.coords.latitude,
-              lng: pos.coords.longitude,
-            });
-            resolve();
-          },
-          (err) => reject(err),
-          { enableHighAccuracy: true, timeout: 10000 },
-        );
-      });
-    } catch {
-      setLocationError("Não consegui pegar sua localização. Verifique as permissões do navegador.");
-    } finally {
+    const finish = (position) => {
+      if (locationRequest.current !== request || auth.currentUser !== owner) return;
+      locationRequest.current = null;
+      const point = mapPoint(position?.coords.latitude, position?.coords.longitude);
+      if (point) setStartLocal({ lat: point[0], lng: point[1] });
+      else setLocationError("Não consegui pegar sua localização. Verifique as permissões do navegador.");
       setLoadingStart(false);
-    }
+    };
+    navigator.geolocation.getCurrentPosition(finish, () => finish(null), { enableHighAccuracy: true, timeout: 10000 });
   }
 
   const googleMapsUrl = useMemo(() => {
@@ -686,7 +791,7 @@ export default function MapinhaModal({
     return `https://www.google.com/maps/search/?api=1&query=${dest[0]},${dest[1]}`;
   }, [start, dest]);
 
-  if (!open || !mounted) return null;
+  if (!visible || !mounted) return null;
 
   const isDragging = draggingRef.current;
 
@@ -715,7 +820,7 @@ export default function MapinhaModal({
     : "oculto";
 
   const ui = (
-    <>
+    <MotionConfig reducedMotion="user">
       {/* backdrop */}
       <motion.div
         className="fixed inset-0 z-[4000] bg-[#020617]/70 backdrop-blur-[2px]"
@@ -733,122 +838,11 @@ export default function MapinhaModal({
         exit={{ opacity: 0 }}
         transition={{ duration: 0.28, ease: "easeOut" }}
       >
-        <MapContainer
-          center={center}
-          zoom={15}
-          className="h-full w-full"
-          preferCanvas={true}
-          style={{
-            filter:
-              modoMapa === "escuro"
-                ? "brightness(1.08) contrast(1.25) saturate(1.08)"
-                : "brightness(0.98) contrast(1.12) saturate(1.04)",
-            background: modoMapa === "escuro" ? "#020617" : "#eef2f7",
-          }}
-        >
-          <FitAndInvalidate
-            open={open}
-            start={start}
-            dest={dest}
-            sheetHeight={sheetHeight}
-          />
-
-          <TileLayer
-            attribution="&copy; OpenStreetMap contributors &copy; CARTO"
-            url={tileUrl}
-          />
-
-          {/* ONLINE */}
-          {onlineMarkers.map((m) => {
-            const icon =
-              m.fotoURL || m.avatarEmoji
-                ? getAvatarIcon({
-                    fotoURL: m.fotoURL,
-                    emoji: m.avatarEmoji,
-                    kind: m.isProfissional
-                      ? "profissional"
-                      : m.isCorre
-                        ? "corre"
-                        : "",
-                  })
-                : greenIcon;
-
-            return (
-              <Marker
-                key={`on_${m.id}`}
-                position={[m.lat, m.lng]}
-                icon={icon}
-                eventHandlers={{ click: () => onClickUser?.(m) }}
-              >
-                <Popup>
-                  <div className="text-[13px]">
-                    <b>🟢 {m.nome}</b>
-                    {m.lastSeen ? (
-                      <div className="text-xs text-gray-600">
-                        lastSeen: {new Date(m.lastSeen).toLocaleTimeString()}
-                      </div>
-                    ) : null}
-                  </div>
-                </Popup>
-              </Marker>
-            );
-          })}
-
-          {/* VOCÊ */}
-          {start && (
-            <Marker
-              position={start}
-              icon={neonDotIcons.me}
-              eventHandlers={{
-                click: () =>
-                  onClickUser?.({
-                    id: myUid,
-                    nome: "Você",
-                    cidade: "",
-                    fotoURL: "",
-                    avatarEmoji: "🧭",
-                    profissional: null,
-                  }),
-              }}
-            >
-              <Popup>
-                <div className="text-[13px]">
-                  <b>Você</b>
-                </div>
-              </Popup>
-            </Marker>
-          )}
-
-          {/* DESTINO */}
-          {dest && (
-            <Marker
-              position={dest}
-              icon={neonDotIcons.dest}
-              eventHandlers={{
-                click: () =>
-                  onClickUser?.({
-                    id: "destino",
-                    nome: "Destino",
-                    cidade: "",
-                    fotoURL: "",
-                    avatarEmoji: "🎯",
-                    profissional: null,
-                  }),
-              }}
-            >
-              <Popup>
-                <div className="text-[13px]">
-                  <b>Destino (pedido)</b>
-                </div>
-              </Popup>
-            </Marker>
-          )}
-
-          {/* ROTA */}
-          {route.length > 1 && (
-            <Polyline positions={route} weight={6} opacity={0.9} />
-          )}
-        </MapContainer>
+        <MapSurface
+          owner={owner} center={center} start={start} dest={dest}
+          modoMapa={modoMapa} tileUrl={tileUrl} onlineMarkers={onlineMarkers}
+          route={route} myUid={myUid} onClickUser={onClickUser}
+        />
 
         
 
@@ -997,7 +991,7 @@ export default function MapinhaModal({
           ].join(" ")}
           style={{
             height: isLiveMap ? Math.min(sheetHeight, 210) : sheetHeight,
-            transition: isDragging ? "none" : "height 180ms ease",
+            transition: isDragging || reduceMotion ? "none" : "height 180ms ease",
             background:
               "linear-gradient(to top, rgba(7,17,32,0.98), rgba(11,23,40,0.94))",
           }}
@@ -1110,6 +1104,17 @@ export default function MapinhaModal({
               </div>
 
               <div className="mt-3 flex gap-3 flex-wrap">
+                {routeKey && !currentRoute && owner && (
+                  <p role="status" className="w-full text-xs text-slate-300">Calculando rota…</p>
+                )}
+                {currentRoute?.error && (
+                  <div role="status" className="flex w-full items-center gap-2 text-xs text-amber-200">
+                    Não foi possível carregar a rota.
+                    <button type="button" className="font-bold underline" onClick={() => setRouteAttempt((attempt) => attempt + 1)}>
+                      Tentar novamente
+                    </button>
+                  </div>
+                )}
                 {!start && dest && (
                   <button
                     onClick={usarMinhaLocalizacao}
@@ -1163,7 +1168,7 @@ export default function MapinhaModal({
         </div>
         </motion.div>
       )}
-    </>
+    </MotionConfig>
   );
 
   // ✅ Portal seguro (se não existir #modal-root, usa body)

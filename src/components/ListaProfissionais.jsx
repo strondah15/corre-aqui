@@ -6,10 +6,12 @@ import { describeProfessionalHours } from '@/lib/professionalAvailability'
 import { PROFESSIONAL_SEARCH_GROUPS, sortProfessionalSearchResults } from '@/lib/professionalSearch'
 import { AccountIcon } from './AccountNavigation'
 import ServiceLocationPicker from './ServiceLocationPicker'
+import { useSessionViewCache } from '@/components/SessionViewContext'
 
 const endpoint = '/api/professional-search'
 const previewSize = 4
 const emptyResults = []
+const RESULT_CACHE_MS = 20_000
 const textButton = 'inline-flex min-h-11 items-center gap-1.5 px-1 text-sm font-bold text-blue-800 hover:underline disabled:opacity-50'
 
 function DirectoryChevron() {
@@ -75,31 +77,41 @@ function DirectoryRows({ items, location, onOpen, now }) {
 }
 
 function useProfessionalDirectory(uid, input) {
+  const cache = useSessionViewCache()
   const key = JSON.stringify(input)
+  const cacheKey = uid ? 'directory:' + uid + ':' + key : ''
   const [state, setState] = useState(null)
   const [reload, setReload] = useState(0)
   const active = useRef(null)
-  const current = state?.uid === uid && state?.key === key && state?.reload === reload ? state : null
+  const cached = cacheKey && cache?.get(cacheKey)
+  const current = state?.uid === uid && state?.key === key && state?.reload === reload ? state
+    : cached ? { uid, key, reload, ...cached } : null
 
   useEffect(() => {
     if (!uid) return
     const controller = new AbortController()
-    active.current = { controller, loadingMore: false }
+    const request = { controller, cacheKey, loadingFirst: !cache?.get(cacheKey), loadingMore: false }
+    active.current = request
+    if (!request.loadingFirst) return () => controller.abort()
     const timer = setTimeout(async () => {
       const scope = { uid, key, reload }
       try {
         const { data } = await fetchAccountData(uid, endpoint, { method: 'POST', body: JSON.parse(key), signal: controller.signal })
-        if (!controller.signal.aborted) setState({ ...scope, ...data })
+        if (controller.signal.aborted) return
+        cache?.set(cacheKey, data, RESULT_CACHE_MS)
+        setState({ ...scope, ...data })
       } catch (error) {
         if (!controller.signal.aborted) setState({ ...scope, error: error.message })
+      } finally {
+        request.loadingFirst = false
       }
     }, JSON.parse(key).query ? 280 : 0)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [uid, key, reload])
+  }, [uid, key, reload, cache, cacheKey])
 
   async function more() {
     const page = active.current
-    if (!current?.cursor || !page || page.controller.signal.aborted || page.loadingMore) return
+    if (!current?.cursor || !page || page.cacheKey !== cacheKey || page.controller.signal.aborted || page.loadingFirst || page.loadingMore) return
     const { controller } = page
     page.loadingMore = true
     setState({ ...current, loadingMore: true, error: '' })
@@ -108,18 +120,46 @@ function useProfessionalDirectory(uid, input) {
         method: 'POST', body: { ...JSON.parse(key), cursor: current.cursor }, signal: controller.signal,
       })
       const matches = new Map([...current.results, ...data.results].map((item) => [item.uid, item]))
-      if (!controller.signal.aborted) setState({ ...current, results: [...matches.values()].sort(sortProfessionalSearchResults), cursor: data.cursor, loadingMore: false, error: '' })
+      if (controller.signal.aborted) return
+      const next = { results: [...matches.values()].sort(sortProfessionalSearchResults), cursor: data.cursor }
+      if (next.results.length <= 120) cache?.set(cacheKey, next, RESULT_CACHE_MS)
+      else cache?.delete(cacheKey)
+      setState({ ...current, ...next, loadingMore: false, error: '' })
     } catch (error) {
-      if (!controller.signal.aborted) setState({ ...current, loadingMore: false, error: error.message,
-        ...(error.message === 'professional_search_cursor_expired' ? { cursor: null } : {}) })
+      if (!controller.signal.aborted) {
+        if (error.message === 'professional_search_cursor_expired' || error.message === 'account_auth_required') cache?.delete(cacheKey)
+        setState({ ...current, loadingMore: false, error: error.message,
+          ...(error.message === 'account_auth_required' ? { results: [], cursor: null } : {}),
+          ...(error.message === 'professional_search_cursor_expired' ? { cursor: null } : {}) })
+      }
     } finally { page.loadingMore = false }
   }
 
-  return { current, more, retry: () => setReload((value) => value + 1) }
+  function retry() {
+    cache?.delete(cacheKey)
+    setReload((value) => value + 1)
+  }
+
+  useEffect(() => {
+    if (!current?.error || current.cursor || current.error === 'account_auth_required') return
+    const retryOnReconnect = () => {
+      cache?.delete(cacheKey)
+      setReload((value) => value + 1)
+    }
+    window.addEventListener('online', retryOnReconnect)
+    return () => window.removeEventListener('online', retryOnReconnect)
+  }, [cache, cacheKey, current?.cursor, current?.error])
+
+  return { current, more, retry }
 }
 
 export default function ListaProfissionais({ viewerUid, mode, categoriaId, search, onAbrirPerfil, onModeChange }) {
-  const [location, setLocation] = useState(null)
+  const cache = useSessionViewCache()
+  const locationKey = 'directory-location:' + viewerUid
+  const [location, setLocation] = useState(() => viewerUid ? cache?.get(locationKey) ?? null : null)
+  useEffect(() => {
+    if (viewerUid) cache?.set(locationKey, location, 10 * 60_000)
+  }, [cache, location, locationKey, viewerUid])
   const [locationOpen, setLocationOpen] = useState(false)
   const [fullDirectory, setFullDirectory] = useState(false)
   const dialog = useRef(null)

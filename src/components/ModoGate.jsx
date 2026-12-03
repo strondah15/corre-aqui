@@ -2,9 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import Image from 'next/image'
+import dynamic from 'next/dynamic'
 import { motion } from 'framer-motion'
-import Mapadinamico from '@/components/Mapadinamico'
-import PerfilDrawer from '@/components/PerfilDrawer'
+import { ClientHomeSkeleton, ProfileDrawerSkeleton } from '@/components/LoadingSkeletons'
 import { auth, database } from '@/lib/firebase'
 import { onAuthStateChanged } from 'firebase/auth'
 import { get, ref, runTransaction, serverTimestamp, update } from '@/lib/firebaseDebug'
@@ -27,7 +27,11 @@ import {
   safePublicText,
 } from '@/lib/publicWorkProfile'
 import { resolveLegacyAccountState } from '@/lib/legacyAccountState'
+import { savedListReturnMode } from '@/lib/chatNavigation'
 import { activateProfessionalTrial } from '@/lib/subscriptionClient'
+
+const Mapadinamico = dynamic(() => import('@/components/Mapadinamico'), { loading: ClientHomeSkeleton })
+const PerfilDrawer = dynamic(() => import('@/components/PerfilDrawer'), { loading: ProfileDrawerSkeleton })
 
 const modes = {
   cliente: {
@@ -43,9 +47,6 @@ const modes = {
     tags: ['Aceite pedidos', 'Ganhe no seu tempo'],
   },
 }
-
-const LIST_STATE_PREFIX = 'correAqui:listState:v2'
-const LIST_RETURN_FLAG = 'correAqui:returningToList'
 
 function deveMostrarIntroCliente() {
   try {
@@ -72,7 +73,7 @@ function deveMostrarIntroTrabalhar() {
 function PinArtwork({ isClient }) {
   return (
     <div className="relative grid h-full min-h-[130px] place-items-center sm:min-h-[158px]">
-      <div className="absolute inset-0 bg-cover bg-center opacity-30" style={{ backgroundImage: "url('/cliente-home-map-bg-v3.png')" }} />
+      <div className="absolute inset-0 bg-cover bg-center opacity-30" style={{ backgroundImage: "url('/cliente-home-map-bg-v3.webp')" }} />
       <div className="relative z-10 h-[94px] w-[78px] drop-shadow-[0_12px_18px_rgba(15,23,42,0.22)] sm:h-[106px] sm:w-[84px]">
         <span
           className={[
@@ -684,7 +685,7 @@ function QuickWorkProfileSetup({ uid, authUser, accountData, publicProfile, onBa
 
   return (
     <main className="relative min-h-[100dvh] overflow-y-auto bg-[#eef7ff] px-3 py-4 text-[#102451] sm:px-6 sm:py-8">
-      <div className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-[0.18]" style={{ backgroundImage: "url('/cliente-home-map-bg-v3.png')" }} />
+      <div className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-[0.18]" style={{ backgroundImage: "url('/cliente-home-map-bg-v3.webp')" }} />
       <form
         onSubmit={save}
         className="relative mx-auto w-full max-w-3xl overflow-hidden rounded-[28px] border border-white/85 bg-white/92 p-4 shadow-[0_22px_70px_rgba(15,23,42,0.14)] backdrop-blur-2xl sm:p-7"
@@ -806,7 +807,7 @@ function QuickWorkProfileSuccess({ onContinue, onBack }) {
 
   return (
     <main className="relative min-h-[100dvh] overflow-y-auto bg-[#eef7ff] px-3 py-4 text-[#102451] sm:px-6 sm:py-8">
-      <div className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-[0.18]" style={{ backgroundImage: "url('/cliente-home-map-bg-v3.png')" }} />
+      <div className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-[0.18]" style={{ backgroundImage: "url('/cliente-home-map-bg-v3.webp')" }} />
       <section className="relative mx-auto flex min-h-[calc(100dvh-2rem)] w-full max-w-2xl flex-col justify-center">
         <div className="overflow-hidden rounded-[30px] border border-white/85 bg-white/94 p-5 text-center shadow-[0_24px_80px_rgba(15,23,42,0.16)] backdrop-blur-2xl sm:p-8">
           <div className="mx-auto grid h-20 w-20 place-items-center rounded-full bg-emerald-100 text-4xl text-emerald-600 shadow-[0_18px_36px_rgba(16,185,129,0.18)]">
@@ -871,42 +872,14 @@ export default function ModoGate() {
   const [checkingWorkProfile, setCheckingWorkProfile] = useState(false)
   const [workProfileError, setWorkProfileError] = useState('')
 
-  useEffect(() => {
-    let active = true
-
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      if (!active) return
-      setUid(user?.uid || null)
-      setAuthUser(user || null)
-      setWorkProfileError('')
-
-      if (!user?.uid) {
-        setAccountData({})
-        setPublicProfile(null)
-        return
-      }
-
-      try {
-        const [accountSnap, publicSnap] = await Promise.all([
-          get(ref(database, `users/${user.uid}`)).catch(() => null),
-          get(ref(database, `publicProfiles/${user.uid}`)).catch(() => null),
-        ])
-        if (!active) return
-        setAccountData(accountSnap?.val?.() || {})
-        setPublicProfile(publicSnap?.val?.() || null)
-      } catch (error) {
-        if (!active) return
-        console.warn('[PUBLIC_PROFILE] erro ao carregar perfil publico', error)
-        setAccountData({})
-        setPublicProfile(null)
-      }
-    })
-
-    return () => {
-      active = false
-      unsub()
-    }
-  }, [])
+  useEffect(() => onAuthStateChanged(auth, (user) => {
+    if (auth.currentUser !== user) return
+    setUid(user?.uid || null)
+    setAuthUser(user || null)
+    setWorkProfileError('')
+    setAccountData({})
+    setPublicProfile(null)
+  }), [])
 
   useEffect(() => {
     try {
@@ -917,11 +890,8 @@ export default function ModoGate() {
 
   useEffect(() => {
     try {
-      const returningKey = sessionStorage.getItem(LIST_RETURN_FLAG) || ''
-      const clienteKey = `${LIST_STATE_PREFIX}:cliente`
-      const correKey = `${LIST_STATE_PREFIX}:corre`
-      if (returningKey === clienteKey || returningKey === correKey) {
-        const mode = returningKey === clienteKey ? 'cliente' : 'corre'
+      const mode = savedListReturnMode(sessionStorage, auth.currentUser?.uid)
+      if (mode) {
         setSelectedMode(mode)
         setStage('app')
       }
@@ -976,9 +946,11 @@ export default function ModoGate() {
   }, [])
 
   const continuar = async (mode = selectedMode) => {
+    if (!authUser || auth.currentUser !== authUser || !uid) return
     setWorkProfileError('')
     setSelectedMode(mode)
     await persistPreferredMode(mode)
+    if (auth.currentUser !== authUser) return
 
     if (mode === 'cliente') {
       abrirApp(mode)
@@ -996,6 +968,7 @@ export default function ModoGate() {
         get(ref(database, `users/${uid}`)).catch(() => null),
         get(ref(database, `publicProfiles/${uid}`)).catch(() => null),
       ])
+      if (auth.currentUser !== authUser) return
       const nextAccount = accountSnap?.val?.() || accountData || {}
       const nextPublicProfile = publicSnap?.val?.() || null
       setAccountData(nextAccount)
@@ -1057,7 +1030,7 @@ export default function ModoGate() {
   return (
     <main data-mode-selection-screen className="relative z-[1] isolate min-h-[100dvh] w-full overflow-x-hidden overflow-y-auto bg-[#f7fbff] px-3 pb-[calc(env(safe-area-inset-bottom)_+_1rem)] pt-[calc(env(safe-area-inset-top)_+_0.75rem)] text-[#102451] dark:bg-slate-950 dark:text-slate-50 sm:px-6 sm:pb-6 sm:pt-5 md:py-8">
       <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,#e7f6ff_0%,#f7fbff_42%,#ffffff_100%)] dark:bg-[linear-gradient(180deg,#0b1930_0%,#0f172a_46%,#020617_100%)]" />
-      <div className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-[0.16]" style={{ backgroundImage: "url('/cliente-home-map-bg-v3.png')" }} />
+      <div className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-[0.16]" style={{ backgroundImage: "url('/cliente-home-map-bg-v3.webp')" }} />
       <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(255,255,255,.16),rgba(255,255,255,.72)_70%,rgba(255,255,255,.9))] dark:bg-[linear-gradient(180deg,rgba(15,23,42,.08),rgba(2,6,23,.55)_70%,rgba(2,6,23,.82))]" />
       <div className="pointer-events-none absolute inset-x-0 top-0 h-[46%] bg-[linear-gradient(180deg,rgba(184,225,245,.18),rgba(255,255,255,0))]" />
       <div className="pointer-events-none absolute -left-20 top-24 h-64 w-64 rounded-full bg-blue-100/35 blur-3xl" />
@@ -1069,7 +1042,7 @@ export default function ModoGate() {
           <div data-mode-selection-brand className="flex items-center justify-center gap-0.5 min-[390px]:gap-1 sm:gap-1.5">
             <div data-mode-selection-logo className="grid h-[54px] w-[54px] shrink-0 place-items-center overflow-hidden min-[390px]:h-[62px] min-[390px]:w-[62px] sm:h-[68px] sm:w-[68px]">
               <Image
-                src="/corre-logo-mark.png"
+                src="/corre-logo-mark.webp"
                 width={512}
                 height={512}
                 alt="Corre Aqui"
