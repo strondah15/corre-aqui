@@ -32,7 +32,7 @@
     "test:chat:voice": "node --test scripts/test-chat-voice.mjs",
     "test:chat:legacy": "node scripts/test-legacy-chat-compatibility.mjs",
     "test:session:logout": "node scripts/test-session-logout.mjs",
-    "test:account:experience": "node --test scripts/test-account-experience.mjs",
+    "test:account:experience": "node --test scripts/test-account-experience.mjs scripts/test-favorite-professionals.mjs",
     "test:professional-availability": "node --test scripts/test-professional-availability.mjs",
     "test:professional-search": "node --test scripts/test-professional-search.mjs",
     "test:professional-search-index": "node --test scripts/test-professional-search-index.mjs",

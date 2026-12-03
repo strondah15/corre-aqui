@@ -35,7 +35,7 @@ function DirectoryRow({ item, onOpen, now }) {
   const city = [bairro, cidade].filter(Boolean).join(', ') || 'Região não informada'
   const hours = describeProfessionalHours(item.workAvailability)
   return <li>
-    <button type="button" onClick={() => onOpen(item)}
+    <button type="button" onClick={(event) => onOpen(item, event.currentTarget)}
       className="grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 py-3 text-left hover:bg-blue-50/45 focus-visible:outline-2 focus-visible:outline-blue-700 sm:gap-4">
       <span className="relative grid size-12 place-items-center rounded-full bg-blue-50 text-sm font-bold text-blue-800 min-[480px]:size-15">
         <span aria-hidden="true">{avatar}</span>
@@ -163,6 +163,7 @@ export default function ListaProfissionais({ viewerUid, mode, categoriaId, searc
   const [locationOpen, setLocationOpen] = useState(false)
   const [fullDirectory, setFullDirectory] = useState(false)
   const dialog = useRef(null)
+  const suspendedDirectory = useRef(null)
   const discovering = !fullDirectory && !String(search || '').trim() && !categoriaId && !location
   const { current, more, retry } = useProfessionalDirectory(viewerUid, {
     mode, categoryId: categoriaId || '', query: String(search || '').trim(),
@@ -186,7 +187,31 @@ export default function ListaProfissionais({ viewerUid, mode, categoriaId, searc
           : current.error ? 'Não foi possível consultar os profissionais.'
           : !results.length && current.cursor ? 'Nenhum resultado nesta página. Você pode continuar a busca.'
             : !results.length ? 'Nenhum profissional encontrado com esses filtros.' : ''
-  const handleOpen = (item) => { dialog.current?.close(); onAbrirPerfil?.(item, location) }
+  const handleOpen = (item, trigger) => {
+    if (!onAbrirPerfil) return
+    const panel = dialog.current
+    if (!panel?.open) return onAbrirPerfil(item, location)
+
+    const navigation = { scrollTop: panel.scrollTop }
+    suspendedDirectory.current = navigation
+    panel.close()
+    onAbrirPerfil(item, location, {
+      directoryReturn: {
+        resume() {
+          if (suspendedDirectory.current !== navigation || dialog.current !== panel) return
+          if (!panel.open) panel.showModal()
+          suspendedDirectory.current = null
+          if (panel.contains(trigger)) trigger.focus({ preventScroll: true })
+          panel.scrollTop = navigation.scrollTop
+        },
+        release() {
+          if (suspendedDirectory.current !== navigation || dialog.current !== panel) return
+          suspendedDirectory.current = null
+          setFullDirectory(false)
+        },
+      },
+    })
+  }
   const feedback = <>{notice ? <p role={current?.error ? 'alert' : 'status'} className="py-2 text-sm text-slate-600">{notice}</p> : null}
     {emptyNearby ? <p className="py-1 text-sm text-slate-600">Nenhum resultado atende o endereço selecionado.</p> : null}
     {current?.error && !current.cursor ? <button type="button" className={textButton} onClick={retry}>
@@ -211,7 +236,9 @@ export default function ListaProfissionais({ viewerUid, mode, categoriaId, searc
     {!results.length ? next : null}
     {results.length > 0 || current?.cursor || (discovering && viewerUid) ? <button type="button" onClick={openDirectory} className={'w-full justify-center py-2.5 ' + textButton}>Ver todos os profissionais <DirectoryChevron /></button> : null}
     <dialog ref={dialog} aria-label="Profissionais e Corres" className="fixed inset-0 m-auto max-h-[85dvh] w-[calc(100%-1rem)] max-w-2xl overflow-y-auto overscroll-contain rounded-2xl bg-white px-3 text-slate-950 shadow-2xl backdrop:bg-slate-900/40 sm:px-5"
-      onClose={() => setFullDirectory(false)} onClick={(event) => { if (event.target === event.currentTarget) dialog.current?.close() }}>
+      onClose={() => {
+        if (!suspendedDirectory.current && !dialog.current?.open) setFullDirectory(false)
+      }} onClick={(event) => { if (event.target === event.currentTarget) dialog.current?.close() }}>
       <div className="py-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
         <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
           <h2 className="text-base font-black">Profissionais e Corres</h2>

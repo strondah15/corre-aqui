@@ -1335,10 +1335,17 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
 
   const [toast, setToast] = useState(null)
   const [usuarioSelecionado, setUsuarioSelecionado] = useState(null)
+  const directoryReturnRef = useRef(null)
   const [agendaClienteUser, setAgendaClienteUser] = useState(null)
   const [agendaClienteService, setAgendaClienteService] = useState(null)
   const [directoryLocation, setDirectoryLocation] = useState(null)
   const [agendaClienteType, setAgendaClienteType] = useState('agendamento')
+  const finishDirectoryProfile = useCallback((restore = false) => {
+    const pending = directoryReturnRef.current
+    directoryReturnRef.current = null
+    if (restore && pending?.viewer && auth.currentUser === pending.viewer) pending.resume()
+    else pending?.release()
+  }, [])
   const [privateRequestsRaw, setPrivateRequests] = useState([])
   const { orders: pedidosParticipantes, requests: privateRequests } = useActiveAttendancePricing(
     meuId, pedidosParticipantesRaw, privateRequestsRaw,
@@ -1759,6 +1766,13 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
         setOwnAvailabilityProfileLoaded(false)
         setFotoURL('')
         setAvatarEmoji('')
+        finishDirectoryProfile()
+        setUsuarioSelecionado(null)
+        setDirectoryLocation(null)
+        setAgendaClienteUser(null)
+        setAgendaClienteService(null)
+        setOpenPerfil(false)
+        profileReturnMenuRef.current = false
         if (!u?.uid) {
           setMeuId('')
           setMeuNome('')
@@ -1783,7 +1797,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
       setAuthReady(true)
     }
     return () => off()
-  }, [])
+  }, [finishDirectoryProfile])
 
   /* =======================
      ✅ Índice privado de conversas + pedidos participantes
@@ -3680,17 +3694,25 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
     }
   }, [abrirChatFocado, modoApp, navigateOnce, showToast, tab])
 
-  const abrirPerfilCliente = useCallback((u, location = null) => {
+  const fecharFichaPublica = useCallback((returnToDirectory = false) => {
+    setUsuarioSelecionado(null)
+    finishDirectoryProfile(returnToDirectory)
+  }, [finishDirectoryProfile])
+
+  const abrirPerfilCliente = useCallback((u, location = null, { directoryReturn, loadedPublicProfile = false } = {}) => {
     if (!u) {
       setOpenProfileMenu(true)
       return
     }
 
+    finishDirectoryProfile()
+    const viewer = auth.currentUser
+    if (directoryReturn) directoryReturnRef.current = { ...directoryReturn, viewer }
     setUsuarioSelecionado(u)
 
     const uidPerfil = u?.uid || u?.id || u?.profissionalId
     setDirectoryLocation(location ? { owner: meuId, professional: uidPerfil, value: location } : null)
-    if (uidPerfil) {
+    if (uidPerfil && !loadedPublicProfile) {
       get(ref(database, `publicProfiles/${uidPerfil}`))
         .then((snap) => {
           const full = snap.val()
@@ -3698,7 +3720,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
 
           setUsuarioSelecionado((current) => {
             const currentUid = current?.uid || current?.id || current?.profissionalId
-            if (auth.currentUser?.uid !== meuId || !currentUid || currentUid !== uidPerfil) return current
+            if (auth.currentUser !== viewer || viewer?.uid !== meuId || !currentUid || currentUid !== uidPerfil) return current
 
             const profile = full.profile || {}
             const catalogMetadata = publicPortfolioMetaObj?.[uidPerfil]
@@ -3736,21 +3758,10 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
           })
         })
         .catch((error) => {
-          console.warn('[PERFIL] erro lendo publicProfiles/{uid} para ficha publica', error)
+          console.warn('[PERFIL] erro lendo ficha pública', { code: error?.code || 'unknown' })
         })
     }
-
-    showToast({
-      type: 'info',
-      title: u?.nome || u?.profile?.nome || 'Perfil',
-      message:
-        u?.profResumo ||
-        u?.correResumo ||
-        u?.profissional?.descricao ||
-        u?.profile?.descricao ||
-        'Ficha selecionada.',
-    })
-  }, [meuId, publicPortfolioMetaObj, publicPortfolioObj, showToast])
+  }, [finishDirectoryProfile, meuId, publicPortfolioMetaObj, publicPortfolioObj])
 
   const confirmarAcessoContratacaoDireta = useCallback(async () => {
     try {
@@ -3766,8 +3777,9 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
   }, [showToast])
 
   const criarPedidoDiretoPortfolio = useCallback(async (u, servico = null) => {
+    const viewer = auth.currentUser
     const profissionalId = u?.uid || u?.id || u?.profissionalId
-    if (!meuId) {
+    if (!meuId || viewer?.uid !== meuId) {
       showToast({ type: 'error', title: 'Entre para solicitar', message: 'Faça login para chamar este perfil.' })
       return
     }
@@ -3789,14 +3801,16 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
       })
       return
     }
-    if (!await confirmarAcessoContratacaoDireta()) return
-    setUsuarioSelecionado(null)
+    if (!await confirmarAcessoContratacaoDireta() || auth.currentUser !== viewer) return
+    fecharFichaPublica()
     setAgendaClienteType('pedido_direto')
     setAgendaClienteUser(u)
     setAgendaClienteService(contractableService)
-  }, [confirmarAcessoContratacaoDireta, meuId, showToast])
+  }, [confirmarAcessoContratacaoDireta, fecharFichaPublica, meuId, showToast])
 
   const abrirAgendaCliente = useCallback(async (u, servico = null) => {
+    const viewer = auth.currentUser
+    if (!meuId || viewer?.uid !== meuId) return false
     const contractableService = resolveContractableService(u, servico)
     if (!contractableService) {
       showToast({
@@ -3806,12 +3820,12 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
       })
       return false
     }
-    if (!await confirmarAcessoContratacaoDireta()) return false
+    if (!await confirmarAcessoContratacaoDireta() || auth.currentUser !== viewer) return false
     setAgendaClienteService(contractableService)
     setAgendaClienteType('agendamento')
     setAgendaClienteUser(u)
     return true
-  }, [confirmarAcessoContratacaoDireta, showToast])
+  }, [confirmarAcessoContratacaoDireta, meuId, showToast])
 
   const glassCard = 'bg-white/10  border border-white/10 shadow-xl shadow-black/30'
 
@@ -3880,7 +3894,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
       setOpenIA(false)
       setOpenMapaAoVivo(false)
       setMapItem(null)
-      setUsuarioSelecionado(null)
+      fecharFichaPublica()
       setAgendaClienteUser(null)
       setAgendaClienteService(null)
       setOpenProfissionaisLateral(false)
@@ -3952,7 +3966,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
 
     window.addEventListener(TUTORIAL_EVENTS.action, onTutorialAction)
     return () => window.removeEventListener(TUTORIAL_EVENTS.action, onTutorialAction)
-  }, [abrirPerfilDrawer])
+  }, [abrirPerfilDrawer, fecharFichaPublica])
 
   const onBottomTab = (id) => {
     if (id === 'inicio') {
@@ -4030,6 +4044,8 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
     setTab(id)
   }
 
+  const publicProfileUid = usuarioSelecionado?.uid || usuarioSelecionado?.id || usuarioSelecionado?.profissionalId || ''
+  const profileFromFavorites = openPerfil && perfilInitialTab === 'favoritos'
   const profileFabCount = Number(problemasVisiveisCount || 0)
   const showGlobalProfileFab =
     !openIA &&
@@ -5102,14 +5118,22 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
 
       {usuarioSelecionado && (
         <PerfilPublico
+          key={meuId + ':' + publicProfileUid}
           user={usuarioSelecionado}
           viewerUser={auth.currentUser}
-          onClose={() => setUsuarioSelecionado(null)}
-          onPedirServico={(u, servico) => {
-            criarPedidoDiretoPortfolio(u, servico)
+          serviceLocation={directoryLocation?.owner === meuId && directoryLocation.professional === publicProfileUid
+            ? directoryLocation.value?.request : undefined}
+          onClose={() => fecharFichaPublica(true)}
+          onPedirServico={criarPedidoDiretoPortfolio}
+          onManageOwnProfile={(section) => {
+            if (!meuId || meuId !== publicProfileUid || auth.currentUser?.uid !== meuId) return
+            fecharFichaPublica()
+            abrirPerfilDrawer('profissional', section === 'portfolio' ? 'portfolio' : 'perfilProfissional')
           }}
           onAgendar={async (u, servico) => {
-            if (await abrirAgendaCliente(u, servico)) setUsuarioSelecionado(null)
+            const opened = await abrirAgendaCliente(u, servico)
+            if (opened) fecharFichaPublica()
+            return opened
           }}
         />
       )}
@@ -5600,6 +5624,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
       {openPerfil ? (
         <PerfilDrawer
           open
+          suspended={profileFromFavorites && Boolean(usuarioSelecionado || agendaClienteUser)}
           onClose={() => {
             setOpenPerfil(false);
             if (profileReturnMenuRef.current && auth.currentUser?.uid === meuId) setOpenProfileMenu(true);
@@ -5610,9 +5635,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
           initialProfSection={perfilInitialProfSection}
           professionalStats={profissionalStats}
           onPickFavorite={(favorite) => {
-            setOpenPerfil(false);
-            profileReturnMenuRef.current = false;
-            abrirPerfilCliente(favorite);
+            abrirPerfilCliente(favorite, null, { loadedPublicProfile: true });
           }}
         />
       ) : null}
@@ -5626,7 +5649,13 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
           initialLocation={directoryLocation?.owner === meuId && directoryLocation.professional === (agendaClienteUser.uid || agendaClienteUser.id)
             ? directoryLocation.value : undefined}
           onCreated={(request) => {
-            if (agendaClienteType === 'pedido_direto') setClientePainelBaixo('meusPedidos')
+            if (agendaClienteType === 'pedido_direto') {
+              if (profileFromFavorites) {
+                setOpenPerfil(false)
+                profileReturnMenuRef.current = false
+              }
+              setClientePainelBaixo('meusPedidos')
+            }
             showToast({ type: 'success', title: 'Solicitação enviada', message: request.profissionalNome + ' recebeu sua solicitação.' })
           }}
           onClose={() => {

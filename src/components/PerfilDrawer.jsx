@@ -375,7 +375,7 @@ export default function PerfilDrawer(props) {
   return props.open && props.uid ? <AccountDrawer key={props.uid} {...props} /> : null;
 }
 
-function AccountDrawer({ open, onClose, uid, initialTab = "config", initialProfSection = "", onPickFavorite, professionalStats }) {
+function AccountDrawer({ open, suspended, onClose, uid, initialTab = "config", initialProfSection = "", onPickFavorite, professionalStats }) {
   const router = useRouter();
   const [tab, setTab] = useState("config");
   const [profSection, setProfSection] = useState("");
@@ -1219,7 +1219,8 @@ function AccountDrawer({ open, onClose, uid, initialTab = "config", initialProfS
   };
 
   return (
-    <div className="fixed inset-0 z-[100000] bg-white">
+    <div inert={suspended || undefined} aria-hidden={suspended || undefined}
+      className={`fixed inset-0 z-[100000] bg-white ${suspended ? "invisible" : ""}`}>
       <motion.aside ref={drawerScrollRef} initial={{ opacity: 0 }} animate={{ opacity: 1 }}
         className="h-[100dvh] w-full overflow-y-auto overscroll-contain bg-white text-slate-950" data-account-page={tab}>
         <AccountHeader title={drawerPage.title} description={drawerPage.desc} onBack={back} />

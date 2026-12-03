@@ -12,10 +12,12 @@ import {
   get,
   limitToFirst,
   limitToLast,
+  onValue,
   orderByChild,
   query,
   ref,
   remove,
+  runTransaction,
   serverTimestamp,
   set,
   startAt,
@@ -51,6 +53,7 @@ import { changeAttendanceNegotiation } from '../src/lib/attendanceNegotiationSer
 import { attendanceEarning } from '../src/lib/attendanceEarnings.js'
 import { storeAttendanceProposalNotification } from '../src/lib/attendanceProposalNotifications.js'
 import { approximateServiceBase, assessPublicOrderWorkArea } from '../src/lib/serviceGeography.js'
+import { createFavoriteSession, favoriteProfessionalIds, FAVORITE_LIMIT } from '../src/lib/favoriteProfessionals.js'
 
 const PROJECT_ID = 'demo-corre-aqui-security'
 const rawHost = String(process.env.FIREBASE_DATABASE_EMULATOR_HOST || '')
@@ -1476,8 +1479,58 @@ try {
   assert.equal(hiddenProfile.portfolioSchemaVersion, 2)
   await setPreference('profileVisible', true)
   assert.equal((await adminDatabase.ref(`${publicAccountPath}/profileVisible`).get()).val(), true)
-  await assertSucceeds(set(ref(profileOwnerDb, `${privateAccountPath}/settings/favoriteProfessionals/${WORKER}`), true))
-  await assertFails(get(ref(outsiderDb, `${privateAccountPath}/settings/favoriteProfessionals`)))
+  const favoritesPath = `${privateAccountPath}/settings/favoriteProfessionals`
+  await assertSucceeds(set(ref(profileOwnerDb, `${favoritesPath}/${WORKER}`), true))
+  await assertFails(get(ref(outsiderDb, favoritesPath)))
+  await assertFails(set(ref(outsiderDb, `${favoritesPath}/${OUTSIDER}`), true))
+
+  const favoritesSeed = Object.fromEntries(Array.from({ length: FAVORITE_LIMIT - 1 }, (_, index) => [`test-favorite-${index}`, true]))
+  favoritesSeed['invalid legacy key'] = false
+  await adminDatabase.ref(favoritesPath).set(favoritesSeed)
+
+  function observeFavorites(client) {
+    const node = ref(client, favoritesPath)
+    const session = createFavoriteSession({
+      uid: profileOwner,
+      isCurrent: () => true,
+      listen: (onData, onError) => onValue(node, (snapshot) => onData(snapshot.val()), onError),
+      transact: (update) => runTransaction(node, update, { applyLocally: false }),
+    })
+    return new Promise((resolve) => {
+      const stop = session.subscribe(() => {
+        if (!session.getSnapshot().loading) queueMicrotask(() => resolve({ session, stop }))
+      })
+    })
+  }
+  const [firstTab, otherTab] = await Promise.all([
+    observeFavorites(profileOwnerDb),
+    observeFavorites(testEnv.authenticatedContext(profileOwner).database()),
+  ])
+  try {
+    assert.equal(Object.keys(favoritesSeed).length, FAVORITE_LIMIT)
+    assert.equal(firstTab.session.getSnapshot().ids.length, FAVORITE_LIMIT - 1)
+    await Promise.all([firstTab.session.change(WORKER, true), otherTab.session.change(CLIENT, true)])
+    const afterWrites = (await adminDatabase.ref(favoritesPath).get()).val()
+    const saved = [WORKER, CLIENT].filter((id) => afterWrites[id] === true)
+    assert.equal(saved.length, 1, 'Duas abas não passam do limite real')
+    assert.equal(favoriteProfessionalIds(afterWrites, profileOwner).length, FAVORITE_LIMIT)
+    assert.equal(afterWrites['invalid legacy key'], false)
+    assert.match([firstTab, otherTab].find(({ session }) => session.getSnapshot().mutationError)?.session.getSnapshot().mutationError.message, /limite de 40 favoritos/)
+
+    const reopened = await observeFavorites(testEnv.authenticatedContext(profileOwner).database())
+    try {
+      assert.ok(reopened.session.getSnapshot().ids.includes(saved[0]), 'Favorito persiste com outra conexão')
+      await reopened.session.change(saved[0], false)
+      const removed = (await adminDatabase.ref(favoritesPath).get()).val()
+      assert.equal(removed[saved[0]], undefined)
+      assert.equal(removed['invalid legacy key'], false)
+    } finally {
+      reopened.stop()
+    }
+  } finally {
+    firstTab.stop()
+    otherTab.stop()
+  }
 
   const supportAdmin = 'account-support-admin'
   await adminDatabase.ref(`admins/${supportAdmin}`).set(true)

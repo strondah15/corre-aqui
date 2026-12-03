@@ -2,9 +2,11 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { GoogleAuthProvider, reauthenticateWithPopup } from 'firebase/auth'
+import { get, ref } from 'firebase/database'
 import { auth, database } from '@/lib/firebase'
-import { get, onValue, ref, runTransaction } from '@/lib/firebaseDebug'
+import { useFavoriteProfessionals } from '@/hooks/useFavoriteProfessionals'
 import { fetchAccountData } from '@/lib/accountClient'
+import { FAVORITE_LIMIT } from '@/lib/favoriteProfessionals'
 import { canAppearInPublicDirectory, safePublicImageUrl } from '@/lib/publicWorkProfile'
 import { AccountIcon, AccountRow } from './AccountNavigation'
 
@@ -162,79 +164,48 @@ export function AccountReviews({ uid, direction }) {
   </section>
 }
 
-const favoriteId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id)
-
-function useFavorites(uid) {
-  const [state, setState] = useState({ uid: '', ids: [], loading: true })
-  useEffect(() => {
-    if (!favoriteId(uid) || auth.currentUser?.uid !== uid) return
-    const user = auth.currentUser
-    let active = true
-    const off = onValue(ref(database, `users/${uid}/settings/favoriteProfessionals`), (snapshot) => {
-      if (active && auth.currentUser === user) setState({ uid, ids: Object.keys(snapshot.val() || {}).filter(favoriteId).slice(0, 40) })
-    }, () => { if (active && auth.currentUser === user) setState({ uid, ids: [], error: true }) })
-    return () => { active = false; off() }
-  }, [uid])
-  return state.uid === uid ? state : { uid, ids: [], loading: true }
-}
-
-async function setFavorite(uid, target, saved) {
-  const user = auth.currentUser
-  if (!favoriteId(uid) || !favoriteId(target) || uid === target || user?.uid !== uid) throw new Error('favorite_session_invalid')
-  const result = await runTransaction(ref(database, `users/${uid}/settings/favoriteProfessionals`), (current) => {
-    if (auth.currentUser !== user) return undefined
-    const next = { ...(current || {}) }
-    if (!saved) delete next[target]
-    else if (next[target] || Object.keys(next).length < 40) next[target] = true
-    else return undefined
-    return next
-  })
-  if (!result.committed) throw new Error('favorite_update_failed')
-}
-
-export function FavoriteProfileButton({ uid, target }) {
-  const state = useFavorites(uid === target ? '' : uid)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState(false)
-  if (!uid || !target || uid === target) return null
-  const saved = state.ids.includes(target)
-  const label = saved ? 'Remover dos favoritos' : 'Adicionar aos favoritos'
-  return <span className="inline-flex items-center">
-    <button type="button" aria-label={label} aria-pressed={saved} title={label} disabled={busy || state.loading || state.error}
-      className={`grid size-10 shrink-0 place-items-center rounded-full text-blue-800 hover:bg-blue-50 disabled:opacity-45 ${saved ? '[&_svg]:fill-blue-200' : ''}`}
-      onClick={async () => {
-        setBusy(true); setError(false)
-        try { await setFavorite(uid, target, !saved) } catch { setError(true) } finally { setBusy(false) }
-      }}><AccountIcon name="heart" /></button>
-    {error ? <span role="alert" className="max-w-20 text-[10px] text-rose-800">Confira a conexão ou o limite de 40 favoritos.</span> : null}
-  </span>
-}
-
 export function AccountFavorites({ uid, onPick }) {
-  const favorites = useFavorites(uid)
-  const [rows, setRows] = useState(null)
-  const [error, setError] = useState('')
-  const [removing, setRemoving] = useState('')
-  const key = favorites.ids.join(',')
+  const favorites = useFavoriteProfessionals(uid)
+  const { user, loading } = favorites
+  const [profiles, setProfiles] = useState(null)
+  const profileReads = useRef(null)
+  const ids = favorites.ids.slice(0, FAVORITE_LIMIT)
+  const key = ids.join(',')
+  const visibleProfiles = profiles?.user === user ? profiles?.byId : null
+  const rows = visibleProfiles ? ids.map((id) => visibleProfiles.get(id)).filter(Boolean) : []
+  const loadingProfiles = loading || rows.length !== ids.length
+
   useEffect(() => {
-    const user = auth.currentUser
-    let active = true
+    if (!user || loading) return
     const ids = key ? key.split(',') : []
-    setRows(null)
-    Promise.all(ids.map(async (id) => {
-      const value = await get(ref(database, `publicProfiles/${id}`)).then((snapshot) => snapshot.val()).catch(() => null)
-      return { id, profile: canAppearInPublicDirectory(value) ? { ...value, id, uid: id } : null }
-    })).then((items) => { if (active && auth.currentUser === user && user?.uid === uid) setRows(items) })
+    if (profileReads.current?.user !== user) profileReads.current = { user, byId: new Map() }
+    const { byId } = profileReads.current
+    const nextIds = new Set(ids)
+    for (const id of byId.keys()) if (!nextIds.has(id)) byId.delete(id)
+
+    let active = true
+    Promise.all(ids.map((id) => {
+      if (!byId.has(id)) {
+        byId.set(id, get(ref(database, `publicProfiles/${id}`))
+          .then((snapshot) => {
+            const value = snapshot.val()
+            return { id, profile: canAppearInPublicDirectory(value) ? { ...value, id, uid: id } : null }
+          })
+          .catch(() => ({ id, profile: null })))
+      }
+      return byId.get(id)
+    })).then((items) => {
+      if (active && auth.currentUser === user) setProfiles({ user, byId: new Map(items.map((item) => [item.id, item])) })
+    })
     return () => { active = false }
-  }, [key, uid])
+  }, [key, loading, user])
 
   return <main className="mx-auto max-w-3xl px-3 py-2 sm:px-6">
-    {favorites.loading || (!rows && !favorites.error) ? <p role="status" className="py-4 text-sm text-slate-600">Carregando favoritos…</p> : null}
-    {favorites.error ? <p role="alert" className="py-4 text-sm text-rose-800">Não foi possível carregar os favoritos.</p> : null}
-    {error ? <p role="alert" className="py-3 text-sm text-rose-800">{error}</p> : null}
-    {!favorites.loading && !favorites.error && rows?.length === 0 ? <p className="py-4 text-sm text-slate-600">Toque no coração do perfil de um profissional para encontrá-lo aqui.</p> : null}
+    {!favorites.readError && loadingProfiles && !rows.length ? <p role="status" className="py-4 text-sm text-slate-600">Carregando favoritos…</p> : null}
+    {(favorites.readError || favorites.mutationError) ? <p role="alert" className="py-4 text-sm text-rose-800">{favorites.readError || favorites.mutationError.message}</p> : null}
+    {!favorites.readError && !loadingProfiles && !rows.length ? <p className="py-4 text-sm text-slate-600">Toque no coração do perfil de um profissional para encontrá-lo aqui.</p> : null}
     <ul className="divide-y divide-slate-200">
-      {rows?.map(({ id, profile }) => {
+      {rows.map(({ id, profile }) => {
         const photo = safePublicImageUrl(profile?.fotoURL || profile?.photoURL)
         return <li key={id} className="flex items-center gap-2 py-1">
           <button type="button" onClick={() => onPick(profile)} disabled={!profile || !onPick}
@@ -244,11 +215,11 @@ export function AccountFavorites({ uid, onPick }) {
             <span className="min-w-0 flex-1 truncate text-sm font-bold text-slate-900">{profile?.nome || 'Perfil indisponível'}</span>
             {profile && onPick ? <AccountIcon name="next" className="size-4 text-blue-700" /> : null}
           </button>
-          <button type="button" aria-label={`Remover ${profile?.nome || 'perfil'} dos favoritos`} disabled={Boolean(removing)} className="grid size-11 shrink-0 place-items-center rounded-full text-blue-800 hover:bg-blue-50 disabled:opacity-50"
-            onClick={async () => {
-              setRemoving(id); setError('')
-              try { await setFavorite(uid, id, false) } catch { setError('Não foi possível remover o favorito.') } finally { setRemoving('') }
-            }}><AccountIcon name="heart" className="size-5 fill-blue-200" /></button>
+          <button type="button" aria-label={`Remover ${profile?.nome || 'perfil'} dos favoritos`}
+            aria-busy={favorites.pending?.target === id}
+            disabled={Boolean(favorites.pending || favorites.readError)}
+            className="grid size-11 shrink-0 place-items-center rounded-full text-blue-800 hover:bg-blue-50 disabled:opacity-50"
+            onClick={() => favorites.change(id, false)}><AccountIcon name="heart" className="size-5 fill-blue-200" /></button>
         </li>
       })}
     </ul>
