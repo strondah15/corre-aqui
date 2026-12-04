@@ -60,12 +60,16 @@ for (const sourcePath of [
   '../src/components/Mapadinamico.jsx',
   '../src/components/CorrePainelPage.jsx',
   '../src/app/pedidos/page.js',
-  '../src/components/PerfilDrawer.jsx',
 ]) {
   const source = await readFile(new URL(sourcePath, import.meta.url), 'utf8')
-  assert.match(source, /publicRequests/)
+  assert.match(source, /publicRequests|openOrderPageQuery\(database,/)
   assert.doesNotMatch(source, /ref\(database, ['"]pedidos['"]\)/)
 }
+const orderFeed = await readFile(new URL('../src/lib/publicOrderFeed.js', import.meta.url), 'utf8')
+assert.match(orderFeed, /query\(ref\(database, 'publicRequests'\), orderByChild\('status'\)/)
+assert.doesNotMatch(orderFeed, /ref\(database, ['"]pedidos['"]\)/)
+const profile = await readFile(new URL('../src/components/PerfilDrawer.jsx', import.meta.url), 'utf8')
+assert.doesNotMatch(profile, /ref\(database, ['"](?:pedidos|publicRequests)['"]\)/, 'o perfil não consulta coleções inteiras de pedidos')
 
 const atendimento = await readFile(new URL('../src/lib/atendimento.js', import.meta.url), 'utf8')
 assert.match(atendimento, /claimPedidoAuthority/, 'aceite inicial passa pela autoridade server-side')

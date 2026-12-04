@@ -17,7 +17,7 @@ export default function LogoCorreAqui({
       role="img"
     >
       <Image
-        src="/corre-logo-composite.png"
+        src="/corre-logo-composite.webp"
         width={512}
         height={512}
         alt=""

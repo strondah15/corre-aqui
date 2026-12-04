@@ -8,6 +8,7 @@ import { onAuthStateChanged } from "firebase/auth"
 import { auth, database } from "@/lib/firebase"
 import { ASSISTANT_TOPICS, TUTORIAL_ACTIONS, TUTORIAL_EVENTS, TUTORIAL_FLOWS, TUTORIAL_KEYS, findStepIndex, getFlowForMode } from "@/lib/tutorial/tutorialConfig"
 import { CONTEXTUAL_TIP_LIST, getContextualTipConfig, resolveContextualTip } from "@/lib/tutorial/contextualTipsConfig"
+import { AccountIcon, AccountRow } from "@/components/AccountNavigation"
 
 const TutorialContext = createContext(null)
 const TARGET_TIMEOUT_MS = 2800
@@ -553,7 +554,7 @@ function AssistantHelpCenter({ onClose, onStart, onTopic }) {
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
-      className="fixed inset-0 z-[110040] bg-slate-950/72 p-3 text-white backdrop-blur-sm"
+      className="fixed inset-0 z-[110040] bg-slate-950/30 p-3 text-slate-950"
       role="dialog"
       aria-modal="true"
       aria-label="Assistente Corre Aqui"
@@ -562,44 +563,28 @@ function AssistantHelpCenter({ onClose, onStart, onTopic }) {
         initial={{ opacity: 0, y: 18, scale: 0.98 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{ opacity: 0, y: 12, scale: 0.98 }}
-        className="mx-auto mt-[max(1rem,env(safe-area-inset-top))] max-h-[calc(100dvh-2rem)] w-full max-w-[560px] overflow-y-auto rounded-[30px] border border-white/15 bg-[#07111f] p-4 shadow-[0_30px_100px_rgba(2,6,23,0.65)] sm:p-5"
+        className="mx-auto mt-[max(1rem,env(safe-area-inset-top))] max-h-[calc(100dvh-3rem)] w-full max-w-[560px] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 sm:p-5"
       >
         <div className="flex items-start justify-between gap-3">
-          <div>
-            <div className="text-[11px] font-black uppercase tracking-[0.18em] text-emerald-300">Assistente</div>
-            <h2 className="mt-1 text-2xl font-black">Assistente Corre Aqui</h2>
-            <p className="mt-1 text-sm font-semibold text-slate-400">Escolha uma ajuda rapida ou refaca o tutorial completo.</p>
+          <div className="border-l-[3px] border-[#ffd21a] pl-3">
+            <h2 className="text-xl font-black">Assistente Corre Aqui</h2>
+            <p className="mt-1 text-sm text-slate-600">Escolha um assunto ou refaça um tutorial.</p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.06] text-lg font-black"
+            className="grid size-10 shrink-0 place-items-center rounded-full bg-blue-50 text-blue-800 hover:bg-blue-100"
             aria-label="Fechar assistente"
           >
-            x
+            <AccountIcon name="close" />
           </button>
         </div>
 
-        <div className="mt-5 grid gap-2 sm:grid-cols-2">
-          <button type="button" onClick={() => onStart("cliente")} className="min-h-16 rounded-2xl bg-blue-600 px-4 text-left text-sm font-black text-white shadow-[0_14px_34px_rgba(37,99,235,0.24)]">
-            Refazer tutorial do Cliente
-          </button>
-          <button type="button" onClick={() => onStart("trabalhar")} className="min-h-16 rounded-2xl bg-emerald-500 px-4 text-left text-sm font-black text-white shadow-[0_14px_34px_rgba(16,185,129,0.24)]">
-            Refazer tutorial de Trabalhar
-          </button>
-        </div>
-
-        <div className="mt-5 space-y-2">
+        <div className="mt-4 divide-y divide-slate-100 border-t border-slate-200">
+          <AccountRow icon="play" title="Tutorial Cliente" onClick={() => onStart("cliente")} />
+          <AccountRow icon="play" title="Tutorial Corre e Profissional" onClick={() => onStart("trabalhar")} />
           {ASSISTANT_TOPICS.map((topic) => (
-            <button
-              key={topic.id}
-              type="button"
-              onClick={() => onTopic(topic)}
-              className="flex min-h-14 w-full items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.05] px-4 text-left text-sm font-black text-slate-100 transition hover:bg-white/[0.09] active:scale-[0.99]"
-            >
-              <span>{topic.label}</span>
-              <span className="text-emerald-300">→</span>
-            </button>
+            <AccountRow key={topic.id} icon="help" title={topic.label} onClick={() => onTopic(topic)} />
           ))}
         </div>
       </motion.div>

@@ -7,6 +7,7 @@ import { onAuthStateChanged } from 'firebase/auth'
 import { auth, database } from '@/lib/firebase'
 import { get, ref, update } from '@/lib/firebaseDebug'
 import InstallAppBanner from '@/components/InstallAppBanner'
+import { useNotificationActions } from '@/components/NotificationFeedProvider'
 import {
   ativarPushNotifications,
   getPushCapabilities,
@@ -15,8 +16,13 @@ import {
   removerPushTokenDoDispositivo,
   sincronizarPushNotifications,
 } from '@/lib/pushClient'
+import {
+  describePushFlowError,
+  isPushSessionCurrent,
+  pushPromptStorageKey,
+  shouldOfferPushPrompt,
+} from '@/lib/pushNotificationPolicy'
 
-const PUSH_PROMPT_COOLDOWN = 14 * 24 * 60 * 60 * 1000
 const ESSENTIAL_FOREGROUND_TYPES = new Set([
   'agendamento_criado',
   'agendamento_solicitado',
@@ -26,13 +32,10 @@ const ESSENTIAL_FOREGROUND_TYPES = new Set([
   'corre_aceito',
 ])
 
-function promptStorageKey(uid) {
-  return `correAqui:pushPromptDismissed:${uid}`
-}
-
 function readPromptDismissedAt(uid) {
   try {
-    return Number(localStorage.getItem(promptStorageKey(uid)) || 0)
+    const key = pushPromptStorageKey(uid)
+    return key ? Number(localStorage.getItem(key) || 0) : 0
   } catch {
     return 0
   }
@@ -40,7 +43,8 @@ function readPromptDismissedAt(uid) {
 
 function savePromptDismissedAt(uid) {
   try {
-    if (uid) localStorage.setItem(promptStorageKey(uid), String(Date.now()))
+    const key = pushPromptStorageKey(uid)
+    if (key) localStorage.setItem(key, String(Date.now()))
   } catch {}
 }
 
@@ -66,13 +70,14 @@ function logPushDiagnostic(data = {}, deduplicated = false) {
 
 async function markPushEventAsRead(uid, rawEventId) {
   const eventId = safePushEventId(rawEventId)
-  if (!uid || !eventId) return
+  const user = auth.currentUser
+  if (!uid || !eventId || user?.uid !== uid) return
 
   const now = Date.now()
   await Promise.allSettled(['notifications', 'notificacoes'].map(async (root) => {
     const target = ref(database, `${root}/${uid}/${eventId}`)
     const snapshot = await get(target)
-    if (!snapshot.exists()) return
+    if (!snapshot.exists() || auth.currentUser !== user) return
     await update(target, { lida: true, read: true, lidaEm: now, vistoEm: now })
   }))
 }
@@ -89,6 +94,7 @@ function consumeOpenedPushEventId() {
 }
 
 export default function PWARegister() {
+  const { isActiveChat } = useNotificationActions()
   const router = useRouter()
   const [foregroundToast, setForegroundToast] = useState(null)
   const [pushPrompt, setPushPrompt] = useState(null)
@@ -98,7 +104,7 @@ export default function PWARegister() {
   const toastTimer = useRef(null)
   const lastPush = useRef({ key: '', at: 0 })
   const currentUid = useRef('')
-  const activeChatId = useRef('')
+  const pushActivationId = useRef(0)
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -123,19 +129,33 @@ export default function PWARegister() {
   }, [])
 
   useEffect(() => {
+    let active = true
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (!active || auth.currentUser !== user) return
       const previousUid = currentUid.current
       const nextUid = user?.uid || ''
+      const isCurrent = () => active && auth.currentUser === user && currentUid.current === nextUid
+
+      currentUid.current = nextUid
+
+      if (previousUid !== nextUid) {
+        pushActivationId.current += 1
+        setPushPrompt(null)
+        setPushPromptError('')
+        setAtivandoPush(false)
+        setForegroundToast(null)
+        if (toastTimer.current) window.clearTimeout(toastTimer.current)
+      }
 
       if (previousUid && previousUid !== nextUid) {
-        await removerPushTokenDoDispositivo(previousUid).catch((error) => {
+        await removerPushTokenDoDispositivo(previousUid, { canContinue: isCurrent }).catch((error) => {
           if (process.env.NODE_ENV !== 'production') {
             console.debug('[PUSH] limpeza do aparelho na troca de conta falhou:', error?.message || error)
           }
         })
       }
 
-      currentUid.current = nextUid
+      if (!isCurrent()) return
       setInstallAppReady(Boolean(nextUid))
       if (!user?.uid) {
         setPushPrompt(null)
@@ -145,7 +165,9 @@ export default function PWARegister() {
       const openedEventId = consumeOpenedPushEventId()
       if (openedEventId) await markPushEventAsRead(user.uid, openedEventId)
 
-      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      if (isCurrent() && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        const caps = await getPushCapabilities().catch(() => null)
+        if (!isCurrent() || !caps?.supported || caps.notificationsV2Enabled) return
         sincronizarPushNotifications(user.uid).catch((error) => {
           if (process.env.NODE_ENV !== 'production') {
             console.debug('[PUSH] sincronizacao silenciosa falhou:', error?.message || error)
@@ -154,7 +176,10 @@ export default function PWARegister() {
       }
     })
 
-    return unsubscribe
+    return () => {
+      active = false
+      unsubscribe()
+    }
   }, [])
 
   useEffect(() => {
@@ -163,11 +188,18 @@ export default function PWARegister() {
     let promptTimer = null
     const requestContextualPrompt = async (event) => {
       const uid = currentUid.current
-      if (!uid || pushPrompt) return
+      const authenticatedUid = auth.currentUser?.uid || ''
+      if (!uid || pushPrompt || !isPushSessionCurrent(uid, authenticatedUid)) return
 
       const caps = await getPushCapabilities().catch(() => null)
-      if (!caps?.supported || caps.permission !== 'default') return
-      if (Date.now() - readPromptDismissedAt(uid) < PUSH_PROMPT_COOLDOWN) return
+      if (caps?.notificationsV2Enabled) return
+      if (!shouldOfferPushPrompt({
+        uid,
+        authenticatedUid: auth.currentUser?.uid,
+        supported: caps?.supported,
+        permission: caps?.permission,
+        dismissedAt: readPromptDismissedAt(uid),
+      })) return
 
       if (document.querySelector('[aria-modal="true"], [data-tutorial-overlay]')) {
         window.clearTimeout(promptTimer)
@@ -175,22 +207,16 @@ export default function PWARegister() {
         return
       }
 
-      setPushPrompt({ context: event?.detail?.context || event?.type || 'contextual' })
+      setPushPrompt({ context: event?.detail?.context || event?.type || 'contextual', uid })
       setPushPromptError('')
-    }
-
-    const setActiveChat = (event) => {
-      activeChatId.current = event?.detail?.active === false ? '' : String(event?.detail?.pedidoId || '')
     }
 
     window.addEventListener('correaqui:pedido-confirmado', requestContextualPrompt)
     window.addEventListener('correaqui:push-context', requestContextualPrompt)
-    window.addEventListener('correaqui:active-chat', setActiveChat)
     return () => {
       window.clearTimeout(promptTimer)
       window.removeEventListener('correaqui:pedido-confirmado', requestContextualPrompt)
       window.removeEventListener('correaqui:push-context', requestContextualPrompt)
-      window.removeEventListener('correaqui:active-chat', setActiveChat)
     }
   }, [pushPrompt])
 
@@ -202,10 +228,11 @@ export default function PWARegister() {
     let unsubscribe = () => {}
 
     onForegroundPush((payload) => {
-      if (!active) return
+      if (!active || !currentUid.current || auth.currentUser?.uid !== currentUid.current) return
 
       const notification = payload?.notification || {}
       const data = payload?.data || {}
+      if (data.toUid && data.toUid !== currentUid.current) return
       const title = notification.title || data.title || 'Corre Aqui'
       const body = notification.body || data.body || data.message || ''
       const type = String(data.type || data.tipo || '').toLowerCase()
@@ -218,7 +245,7 @@ export default function PWARegister() {
       if (duplicated) return
       lastPush.current = { key, at: now }
       if (ESSENTIAL_FOREGROUND_TYPES.has(type) && data.eventId) return
-      if ((type === 'nova_mensagem' || type === 'mensagem_chat') && pedidoId && activeChatId.current === pedidoId) return
+      if ((type === 'nova_mensagem' || type === 'mensagem_chat') && isActiveChat(pedidoId)) return
 
       if (toastTimer.current) window.clearTimeout(toastTimer.current)
       setForegroundToast({
@@ -243,7 +270,7 @@ export default function PWARegister() {
       unsubscribe()
       if (toastTimer.current) window.clearTimeout(toastTimer.current)
     }
-  }, [])
+  }, [isActiveChat])
 
   const closeToast = () => {
     if (toastTimer.current) window.clearTimeout(toastTimer.current)
@@ -251,26 +278,44 @@ export default function PWARegister() {
   }
 
   const closePushPrompt = () => {
-    savePromptDismissedAt(currentUid.current)
+    pushActivationId.current += 1
+    savePromptDismissedAt(pushPrompt?.uid || currentUid.current)
     setPushPrompt(null)
     setPushPromptError('')
   }
 
   const activateContextualPush = async () => {
-    const uid = currentUid.current
+    const uid = pushPrompt?.uid || currentUid.current
     if (!uid || ativandoPush) return
+
+    if (!isPushSessionCurrent(uid, auth.currentUser?.uid)) {
+      const details = describePushFlowError({
+        name: 'PushFlowError',
+        code: 'push/session-changed',
+        stage: 'permission_request',
+        message: 'Sua sessao mudou ou expirou. Entre novamente e tente ativar as notificacoes.',
+      })
+      setPushPromptError(details.message)
+      return
+    }
+
+    const activationId = pushActivationId.current + 1
+    pushActivationId.current = activationId
     try {
       setAtivandoPush(true)
       setPushPromptError('')
       await ativarPushNotifications(uid)
+      if (pushActivationId.current !== activationId || !isPushSessionCurrent(uid, auth.currentUser?.uid)) return
       setPushPrompt(null)
     } catch (error) {
-      setPushPromptError(error?.message || 'Nao foi possivel ativar as notificacoes agora.')
+      if (pushActivationId.current !== activationId) return
+      const details = describePushFlowError(error, 'activation')
+      setPushPromptError(details.message)
       if (typeof Notification !== 'undefined' && Notification.permission === 'denied') {
         savePromptDismissedAt(uid)
       }
     } finally {
-      setAtivandoPush(false)
+      if (pushActivationId.current === activationId) setAtivandoPush(false)
     }
   }
 
@@ -327,7 +372,7 @@ export default function PWARegister() {
           </div>
           {pushPromptError ? <p className="mt-3 rounded-xl bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700">{pushPromptError}</p> : null}
           <div className="mt-4 grid grid-cols-2 gap-2">
-            <button type="button" onClick={closePushPrompt} className="h-11 rounded-xl border border-slate-200 bg-white text-sm font-black text-slate-700">
+            <button type="button" onClick={closePushPrompt} disabled={ativandoPush} className="h-11 rounded-xl border border-slate-200 bg-white text-sm font-black text-slate-700 disabled:opacity-60">
               Agora nao
             </button>
             <button type="button" onClick={activateContextualPush} disabled={ativandoPush} className="h-11 rounded-xl bg-blue-600 px-3 text-sm font-black text-white disabled:opacity-60">

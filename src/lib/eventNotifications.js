@@ -1,3 +1,6 @@
+import { createChatHref, normalizeChatOrigin } from './chatNavigation.js'
+import { validWorkTimeZone } from './professionalAvailability.js'
+
 export const EVENT_NOTIFICATION_TYPES = Object.freeze({
   AGENDAMENTO_SOLICITADO: 'AGENDAMENTO_SOLICITADO',
   AGENDAMENTO_ACEITO: 'AGENDAMENTO_ACEITO',
@@ -41,7 +44,7 @@ export function getEventSourceId(notification = {}) {
   )
 }
 
-export function getEventPrimaryHref(notification = {}) {
+export function getEventPrimaryHref(notification = {}, { origin = 'cliente' } = {}) {
   const type = clean(notification.tipoEvento).toUpperCase()
   const id = encodeURIComponent(getEventSourceId(notification))
   if (!id) return '/'
@@ -51,13 +54,13 @@ export function getEventPrimaryHref(notification = {}) {
   }
 
   if (type === EVENT_NOTIFICATION_TYPES.AGENDAMENTO_ACEITO) {
-    return `/pedidos?pedidoId=${id}`
+    return createChatHref(getEventSourceId(notification), normalizeChatOrigin(origin))
   }
 
-  return `/chat/${id}?voltar=cliente`
+  return createChatHref(getEventSourceId(notification), normalizeChatOrigin(origin))
 }
 
-export function getEventSecondaryHref(notification = {}) {
+export function getEventSecondaryHref(notification = {}, { origin = 'cliente' } = {}) {
   const type = clean(notification.tipoEvento).toUpperCase()
   const id = encodeURIComponent(getEventSourceId(notification))
   if (!id) return '/'
@@ -67,13 +70,13 @@ export function getEventSecondaryHref(notification = {}) {
   }
 
   if (notification.privateRequest || notification.privateRequestId) {
-    return `/chat/${id}?voltar=cliente&detalhes=1`
+    return createChatHref(getEventSourceId(notification), normalizeChatOrigin(origin), { detalhes: true })
   }
 
-  return `/pedido/${id}?voltar=cliente`
+  return `/pedido/${id}?voltar=${normalizeChatOrigin(origin)}`
 }
 
-export function formatEventSchedule(data, hora) {
+export function formatEventSchedule(data, hora, timeZone) {
   const dateText = clean(data)
   const timeText = clean(hora)
   if (!dateText) return timeText ? `às ${timeText}` : ''
@@ -86,6 +89,9 @@ export function formatEventSchedule(data, hora) {
     day: '2-digit',
     month: 'long',
   })
-  return timeText ? `${formatted}, às ${timeText}` : formatted
+  const result = timeText ? `${formatted}, às ${timeText}` : formatted
+  if (!timeText || !validWorkTimeZone(timeZone)) return result
+  const zoneLabel = timeZone === 'America/Sao_Paulo' ? 'horário de Brasília' : 'fuso ' + timeZone
+  return result + ' (' + zoneLabel + ')'
 }
 

@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { auth, database } from '@/lib/firebase'
 import { onAuthStateChanged } from 'firebase/auth'
@@ -11,20 +12,28 @@ import {
   mensagemErroAuthGoogle,
   signInWithGoogle,
 } from '@/lib/authGoogle'
+import {
+  AUTH_STARTUP_TIMEOUT_MS,
+  shouldFinishAuthStartup,
+  skipsStartupSplash,
+  usesAppLoginGate,
+} from '@/lib/authStartup'
 
 import LogoCorreAqui from '@/components/LogoCorreAqui'
 import SplashScreen from '@/components/SplashScreen'
+import { SessionViewProvider } from '@/components/SessionViewContext'
 import { perfilMinimoCompleto } from '@/lib/perfilCadastro'
-import { getUserOnlinePreference, startPresence } from '@/lib/presence'
+import { startPresence } from '@/lib/presence'
+import { buildBasicUserSyncPayload } from '@/lib/userProfileSync'
 
 let vinhetaJaRodouNoRuntime = false
 let googleRedirectPromise = null
 const USER_READ_TIMEOUT_MS = 7000
 const AUTH_NULL_GRACE_MS = 2200
+const SPLASH_MIN_DURATION_MS = 2400
+const SPLASH_REDUCED_MOTION_DURATION_MS = 1450
 const DEBUG_AUTH =
   process.env.NODE_ENV !== 'production' || process.env.NEXT_PUBLIC_DEBUG_AUTH === 'true'
-const DEBUG_PRESENCE =
-  process.env.NODE_ENV !== 'production' || process.env.NEXT_PUBLIC_DEBUG_PRESENCE === 'true'
 
 function esperar(ms, valor = null) {
   return new Promise((resolve) => {
@@ -73,24 +82,14 @@ function debugAuth(evento, dados = {}) {
   console.log(`[CorreAqui Auth] ${evento}`, dados)
 }
 
-function debugPresence(message, data = {}) {
-  if (!DEBUG_PRESENCE) return
-  console.log(`[PRESENCE] ${message}`, data)
-}
-
 async function salvarUsuarioBasico(user) {
   if (!user?.uid) return {}
+  const sessionIsCurrent = () => auth.currentUser === user
 
   try {
-    debugPresence('uid atual', user.uid)
-    let modoAtual = ''
-    try {
-      const modoSalvo = String(localStorage.getItem('modoApp') || '').toLowerCase()
-      modoAtual = modoSalvo === 'cliente' || modoSalvo === 'corre' ? modoSalvo : ''
-    } catch {}
-
     const userRef = ref(database, `users/${user.uid}`)
     const snap = await Promise.race([get(userRef), esperar(USER_READ_TIMEOUT_MS)])
+    if (!sessionIsCurrent()) return {}
     const leituraConfirmada = typeof snap?.val === 'function'
     const atual = leituraConfirmada ? snap.val() || {} : {}
     const profileAtual = atual.profile || {}
@@ -121,7 +120,6 @@ async function salvarUsuarioBasico(user) {
       updatedAt: serverTimestamp(),
     }
 
-    if (modoAtual) basePayload.modoAtual = modoAtual
     if (leituraConfirmada && !atual.criadoEm) basePayload.criadoEm = serverTimestamp()
     if (!atual.nome && nomeAuth) basePayload.nome = nomeAuth
 
@@ -130,42 +128,11 @@ async function salvarUsuarioBasico(user) {
     if (!atual.photoURL && fotoFallback) basePayload.photoURL = fotoFallback
     if (!atual.avatarEmoji && avatarEmojiSalvo) basePayload.avatarEmoji = avatarEmojiSalvo
 
-    const userPathPatch = Object.fromEntries(
-      Object.entries(basePayload)
-        .filter(([, value]) => value !== undefined)
-        .map(([key, value]) => [`users/${user.uid}/${key}`, value])
-    )
+    const safeUserPayload = buildBasicUserSyncPayload(basePayload)
 
-    const agoraPresence = Date.now()
-    const onlinePreference = getUserOnlinePreference()
-    const presencePayload = {
-      uid: user.uid,
-      id: user.uid,
-      online: onlinePreference,
-      disponivel: onlinePreference,
-      lastSeen: agoraPresence,
-      updatedAt: agoraPresence,
-      modoAtual: modoAtual || undefined,
-      local: null,
-      latitude: null,
-      longitude: null,
-    }
-    const presencePatch = Object.fromEntries(
-      Object.entries(presencePayload).filter(([, value]) => value !== undefined)
-    )
-
-    debugPresence(`salvando online true em presence/${user.uid}`, {
-      origem: 'LoginGate/salvarUsuarioBasico',
-      path: `presence/${user.uid}`,
+    Promise.race([update(userRef, safeUserPayload), esperar(1800)]).catch((error) => {
+      if (sessionIsCurrent()) console.error('[AUTH_PROFILE_SYNC]', { operation: 'update_user', uid: user.uid, error: { code: error?.code || null } })
     })
-    const salvarPresencePromise = update(ref(database, `presence/${user.uid}`), presencePatch)
-      .then(() => debugPresence('salvou online com sucesso', { uid: user.uid, origem: 'LoginGate/salvarUsuarioBasico' }))
-      .catch((error) => {
-        console.error('[PRESENCE] erro ao salvar presença', error)
-        throw error
-      })
-    await Promise.race([salvarPresencePromise, esperar(3500)]).catch(() => {})
-    Promise.race([update(ref(database), userPathPatch), esperar(1800)]).catch(() => {})
 
     const profilePayload = {
       atualizadoEm: serverTimestamp(),
@@ -178,16 +145,18 @@ async function salvarUsuarioBasico(user) {
     if (!profileAtual.photoURL && fotoFallback) profilePayload.photoURL = fotoFallback
     if (!profileAtual.avatarEmoji && avatarEmojiSalvo) profilePayload.avatarEmoji = avatarEmojiSalvo
 
-    if (Object.keys(profilePayload).length > 2) {
+    if (sessionIsCurrent() && Object.keys(profilePayload).length > 2) {
       Promise.race([
         update(ref(database, `users/${user.uid}/profile`), profilePayload),
         esperar(1800),
-      ]).catch(() => {})
+      ]).catch((error) => {
+        if (sessionIsCurrent()) console.error('[AUTH_PROFILE_SYNC]', { operation: 'update_profile', uid: user.uid, error: { code: error?.code || null } })
+      })
     }
 
     return {
       ...atual,
-      ...basePayload,
+      ...safeUserPayload,
       profile: {
         ...profileAtual,
         ...profilePayload,
@@ -199,12 +168,17 @@ async function salvarUsuarioBasico(user) {
   }
 }
 
-export default function LoginGate({ children }) {
+export default function AppLoginGate({ children }) {
   const pathname = usePathname()
-  const pularVinheta = String(pathname || '').startsWith('/chat/')
+  return usesAppLoginGate(pathname) ? <LoginGate pathname={pathname}>{children}</LoginGate> : children
+}
+
+function LoginGate({ pathname, children }) {
+  const pularVinheta = skipsStartupSplash(pathname)
   const authResolvidoRef = useRef(false)
   const redirectResolvidoRef = useRef(false)
-  const syncUsuarioRef = useRef({ uid: '', promise: null })
+  const authTimedOutRef = useRef(false)
+  const syncUsuarioRef = useRef(null)
   const authenticatedUidRef = useRef('')
   const [user, setUser] = useState(null)
   const [cadastroCompleto, setCadastroCompleto] = useState(false)
@@ -216,7 +190,7 @@ export default function LoginGate({ children }) {
   const [splashClosing, setSplashClosing] = useState(false)
   const [splashDone, setSplashDone] = useState(pularVinheta || vinhetaJaRodouNoRuntime)
 
-  const uid = user?.uid || ''
+  const uid = user && auth.currentUser === user ? user.uid : ''
   const aguardandoEntrada = authLoading
   const splashReadyToClose = splashMinDone && !aguardandoEntrada
   const renderDestino = !splashDone ? 'splash' : aguardandoEntrada ? 'loading' : !uid ? 'login' : 'app'
@@ -247,8 +221,11 @@ export default function LoginGate({ children }) {
     let fotoURL = user.photoURL || ''
 
     try {
-      nome = localStorage.getItem('meuNome') || nome
-      fotoURL = localStorage.getItem('fotoURL') || fotoURL
+      const cacheBelongsToUser = localStorage.getItem('meuId') === user.uid
+      if (cacheBelongsToUser) {
+        nome = localStorage.getItem('meuNome') || nome
+        fotoURL = localStorage.getItem('fotoURL') || fotoURL
+      }
     } catch {}
 
     return startPresence(database, user, { nome, fotoURL })
@@ -263,11 +240,12 @@ export default function LoginGate({ children }) {
       return undefined
     }
 
-    const frame = window.requestAnimationFrame(() => {
+    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
+    const timer = window.setTimeout(() => {
       setSplashMinDone(true)
-    })
+    }, reduceMotion ? SPLASH_REDUCED_MOTION_DURATION_MS : SPLASH_MIN_DURATION_MS)
 
-    return () => window.cancelAnimationFrame(frame)
+    return () => window.clearTimeout(timer)
   }, [pularVinheta])
 
   useEffect(() => {
@@ -283,15 +261,18 @@ export default function LoginGate({ children }) {
   }, [splashDone, splashReadyToClose])
 
   const aplicarUsuario = useCallback(async (firebaseUser) => {
+    if (firebaseUser?.uid && auth.currentUser !== firebaseUser) return
     if (!firebaseUser?.uid) {
       debugAuth('aplicarUsuario:null', { motivo: 'onAuthStateChanged sem user' })
       authenticatedUidRef.current = ''
-      syncUsuarioRef.current = { uid: '', promise: null }
+      syncUsuarioRef.current = null
       setUser(null)
       setCadastroCompleto(false)
       setChecandoPerfil(false)
       return
     }
+    if (syncUsuarioRef.current === firebaseUser) return
+    syncUsuarioRef.current = firebaseUser
 
     debugAuth('aplicarUsuario:user', {
       uid: firebaseUser.uid,
@@ -305,6 +286,10 @@ export default function LoginGate({ children }) {
     setCadastroCompleto(true)
 
     try {
+      const cacheBelongsToUser = localStorage.getItem('meuId') === firebaseUser.uid
+      if (!cacheBelongsToUser) {
+        ;['fotoURL', 'fotoUrl', 'avatarURL', 'avatarEmoji', 'emoji'].forEach((key) => localStorage.removeItem(key))
+      }
       localStorage.setItem('meuNome', firebaseUser.displayName || 'Usuário')
       localStorage.setItem('meuId', firebaseUser.uid)
       if (firebaseUser.photoURL) localStorage.setItem('fotoURL', firebaseUser.photoURL)
@@ -312,14 +297,18 @@ export default function LoginGate({ children }) {
 
     const localCompleto = perfilCompletoLocal(firebaseUser.uid)
 
-    if (syncUsuarioRef.current.uid !== firebaseUser.uid || !syncUsuarioRef.current.promise) {
-      syncUsuarioRef.current = {
+    const data = await salvarUsuarioBasico(firebaseUser)
+    if (
+      authenticatedUidRef.current !== firebaseUser.uid
+      || auth.currentUser?.uid !== firebaseUser.uid
+      || auth.currentUser !== firebaseUser
+    ) {
+      debugAuth('perfil:sincronizacao-descartada', {
         uid: firebaseUser.uid,
-        promise: salvarUsuarioBasico(firebaseUser),
-      }
+        motivo: 'sessao alterada durante sincronizacao',
+      })
+      return
     }
-
-    const data = await syncUsuarioRef.current.promise
     setCadastroCompleto(localCompleto || perfilMinimoCompleto(data))
     setChecandoPerfil(false)
     debugAuth('perfil:sincronizado', {
@@ -348,8 +337,16 @@ export default function LoginGate({ children }) {
     try {
       localStorage.setItem('meuNome', nomeLocal)
       localStorage.setItem('meuId', firebaseUser.uid)
-      if (fotoCache) localStorage.setItem('fotoURL', fotoCache)
-      if (avatarCache) localStorage.setItem('avatarEmoji', avatarCache)
+      if (fotoCache) {
+        localStorage.setItem('fotoURL', fotoCache)
+      } else {
+        ;['fotoURL', 'fotoUrl', 'avatarURL'].forEach((key) => localStorage.removeItem(key))
+      }
+      if (avatarCache) {
+        localStorage.setItem('avatarEmoji', avatarCache)
+      } else {
+        ;['avatarEmoji', 'emoji'].forEach((key) => localStorage.removeItem(key))
+      }
     } catch {}
   }, [])
 
@@ -358,6 +355,7 @@ export default function LoginGate({ children }) {
 
     authResolvidoRef.current = false
     redirectResolvidoRef.current = false
+    authTimedOutRef.current = false
     debugAuth('authLoading:true', {
       host: typeof window !== 'undefined' ? window.location.hostname : '',
       path: typeof window !== 'undefined' ? window.location.pathname : '/',
@@ -365,16 +363,50 @@ export default function LoginGate({ children }) {
     })
     setAuthLoading(true)
 
+    let startupTimer = null
+
     const finalizarSePronto = () => {
       if (!active) return
-      if (authResolvidoRef.current && redirectResolvidoRef.current) {
+      if (shouldFinishAuthStartup({
+        authResolved: authResolvidoRef.current,
+        redirectResolved: redirectResolvidoRef.current,
+        timedOut: authTimedOutRef.current,
+      })) {
+        if (startupTimer !== null) window.clearTimeout(startupTimer)
         debugAuth('authLoading:false', {
-          motivo: 'auth e redirect finalizados sem user',
+          motivo: authTimedOutRef.current
+            ? 'watchdog de inicializacao liberou a interface'
+            : 'auth e redirect finalizados sem user',
           temUserAtual: Boolean(auth.currentUser?.uid),
         })
         setAuthLoading(false)
       }
     }
+
+    startupTimer = window.setTimeout(() => {
+      if (!active) return
+      if (shouldFinishAuthStartup({
+        authResolved: authResolvidoRef.current,
+        redirectResolved: redirectResolvidoRef.current,
+      })) return
+
+      authTimedOutRef.current = true
+      const currentUser = auth.currentUser
+      if (currentUser?.uid) {
+        authResolvidoRef.current = true
+        redirectResolvidoRef.current = true
+        void aplicarUsuario(currentUser)
+      } else {
+        setLoginError('A restauração da sessão demorou mais que o esperado. Você pode tentar entrar novamente.')
+      }
+      debugAuth('authLoading:timeout', {
+        authResolvido: authResolvidoRef.current,
+        redirectResolvido: redirectResolvidoRef.current,
+        temUserAtual: Boolean(currentUser?.uid),
+        tempoMs: AUTH_STARTUP_TIMEOUT_MS,
+      })
+      finalizarSePronto()
+    }, AUTH_STARTUP_TIMEOUT_MS)
 
     debugAuth('onAuthStateChanged:init', {
       currentUserUid: auth.currentUser?.uid || null,
@@ -393,7 +425,7 @@ export default function LoginGate({ children }) {
 
       let firebaseUser = authUserFromListener
 
-      if (!firebaseUser?.uid && (authenticatedUidRef.current || isGoogleRedirectPending())) {
+      if (!firebaseUser?.uid && isGoogleRedirectPending()) {
         debugAuth('onAuthStateChanged:null-aguardando', {
           motivo: authenticatedUidRef.current
             ? 'null recebido depois de uid valido'
@@ -414,12 +446,14 @@ export default function LoginGate({ children }) {
         }
       }
 
+      if ((firebaseUser || null) !== auth.currentUser) return
       authResolvidoRef.current = true
-      await aplicarUsuario(firebaseUser)
-      if (!active) return
+      // O SDK confirma a sessão. A sincronização do perfil pode terminar depois da abertura.
+      void aplicarUsuario(firebaseUser)
 
       if (firebaseUser?.uid) {
         redirectResolvidoRef.current = true
+        if (startupTimer !== null) window.clearTimeout(startupTimer)
         debugAuth('authLoading:false', {
           motivo: 'onAuthStateChanged recebeu user',
           uid: firebaseUser.uid,
@@ -432,7 +466,7 @@ export default function LoginGate({ children }) {
     })
 
     resolverGoogleRedirectUmaVez()
-      .then(async (redirectUser) => {
+      .then((redirectUser) => {
         redirectResolvidoRef.current = true
         if (!active) return
 
@@ -440,12 +474,12 @@ export default function LoginGate({ children }) {
           uid: redirectUser?.uid || null,
           currentUserUid: auth.currentUser?.uid || null,
         })
-        const userResolvido = redirectUser?.uid ? redirectUser : auth.currentUser?.uid ? auth.currentUser : null
+        const userResolvido = auth.currentUser
 
         if (userResolvido?.uid) {
           authResolvidoRef.current = true
-          await aplicarUsuario(userResolvido)
-          if (!active) return
+          void aplicarUsuario(userResolvido)
+          if (startupTimer !== null) window.clearTimeout(startupTimer)
           debugAuth('authLoading:false', {
             motivo: redirectUser?.uid ? 'getRedirectResult recebeu user' : 'auth.currentUser usado apos redirect',
             uid: userResolvido.uid,
@@ -471,6 +505,9 @@ export default function LoginGate({ children }) {
 
     return () => {
       active = false
+      authenticatedUidRef.current = ''
+      syncUsuarioRef.current = null
+      if (startupTimer !== null) window.clearTimeout(startupTimer)
       off()
     }
   }, [aplicarUsuario])
@@ -517,7 +554,9 @@ export default function LoginGate({ children }) {
   }
 
   if (aguardandoEntrada) {
-    return <main data-install-banner-block="auth-transition" className="min-h-[100dvh] bg-[linear-gradient(135deg,#0b73ff_0%,#19b7c8_44%,#ffe36b_100%)]" aria-busy="true" />
+    return <main data-install-banner-block="auth-transition" className="grid min-h-[100dvh] place-items-center bg-[linear-gradient(135deg,#0b73ff_0%,#19b7c8_44%,#ffe36b_100%)]" aria-busy="true">
+      <p role="status" className="rounded-2xl bg-white px-5 py-3 text-sm font-semibold text-blue-950">Restaurando sua sessão…</p>
+    </main>
   }
 
   if (!uid) {
@@ -576,14 +615,14 @@ export default function LoginGate({ children }) {
           </div>
 
           <div className="mt-4 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] font-bold text-slate-500">
-            <a href="/termos" className="transition hover:text-blue-700">Termos</a>
-            <a href="/privacidade" className="transition hover:text-blue-700">Privacidade</a>
-            <a href="/seguranca" className="transition hover:text-blue-700">Segurança</a>
+            <Link href="/termos" prefetch={false} className="transition-colors hover:text-blue-700">Termos</Link>
+            <Link href="/privacidade" prefetch={false} className="transition-colors hover:text-blue-700">Privacidade</Link>
+            <Link href="/seguranca" prefetch={false} className="transition-colors hover:text-blue-700">Segurança</Link>
           </div>
         </div>
       </main>
     )
   }
 
-  return <>{children}</>
+  return <SessionViewProvider key={uid}>{children}</SessionViewProvider>
 }

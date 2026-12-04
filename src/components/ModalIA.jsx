@@ -1,12 +1,12 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
-import { ref, push, update, serverTimestamp } from '@/lib/firebaseDebug'
-import { database } from '@/lib/firebase'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { auth } from '@/lib/firebase'
 import { CATEGORIES, getCategoryById } from '@/constants/categories'
 import { showCorreAquiTipOnce } from '@/components/tutorial/TutorialProvider'
-import { synchronizePublicRequest } from '@/lib/pedidoProjectionClient'
+import { createAuthorizedClientOrder } from '@/lib/clientOrders'
 import { CONTEXTUAL_TIP_IDS } from '@/lib/tutorial/contextualTipsConfig'
+import ServiceLocationPicker from './ServiceLocationPicker'
 
 const DRAFT_KEY = 'correAqui:novoPedido:draft:v1'
 
@@ -56,17 +56,6 @@ function guessTitulo(texto) {
 function formatMoney(value) {
   if (value == null) return 'A combinar'
   return Number(value).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
-}
-
-function getLoc() {
-  return new Promise((resolve) => {
-    if (typeof navigator === 'undefined' || !navigator.geolocation) return resolve(null)
-    navigator.geolocation.getCurrentPosition(
-      (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
-      () => resolve(null),
-      { enableHighAccuracy: true, timeout: 10000 }
-    )
-  })
 }
 
 function loadDraft() {
@@ -202,29 +191,15 @@ export default function ModalIA({ open, onClose, meuNome: meuNomeProp, meuId: me
   const [resposta, setResposta] = useState('')
   const [loading, setLoading] = useState(false)
   const [categoriaId, setCategoriaId] = useState('servicos_gerais')
-  const [usarLocal, setUsarLocal] = useState(true)
+  const [serviceLocation, setServiceLocation] = useState(null)
   const [detalhesAbertos, setDetalhesAbertos] = useState(false)
   const [prazo, setPrazo] = useState('')
   const [materiais, setMateriais] = useState('')
   const [rascunhoSalvo, setRascunhoSalvo] = useState(false)
+  const publishLockRef = useRef(false)
 
-  const meuNome = useMemo(() => {
-    if (meuNomeProp) return meuNomeProp
-    try {
-      return localStorage.getItem('meuNome') || 'Anonimo'
-    } catch {
-      return 'Anonimo'
-    }
-  }, [meuNomeProp])
-
-  const meuId = useMemo(() => {
-    if (meuIdProp) return meuIdProp
-    try {
-      return localStorage.getItem('meuId') || ''
-    } catch {
-      return ''
-    }
-  }, [meuIdProp])
+  const meuNome = String(meuNomeProp || auth.currentUser?.displayName || '').trim() || 'Anonimo'
+  const meuId = String(meuIdProp || auth.currentUser?.uid || '').trim()
 
   useEffect(() => {
     if (!open) return
@@ -234,11 +209,11 @@ export default function ModalIA({ open, onClose, meuNome: meuNomeProp, meuId: me
     setMensagem(draft?.mensagem || '')
     setValorDigitado(draft?.valorDigitado || '')
     setCategoriaId(draft?.categoriaId || 'servicos_gerais')
-    setUsarLocal(draft?.usarLocal ?? true)
     setPrazo(draft?.prazo || '')
     setMateriais(draft?.materiais || '')
     setDetalhesAbertos(false)
     setResposta('')
+    setServiceLocation(null)
     setRascunhoSalvo(false)
   }, [open])
 
@@ -273,7 +248,6 @@ export default function ModalIA({ open, onClose, meuNome: meuNomeProp, meuId: me
       mensagem,
       valorDigitado,
       categoriaId,
-      usarLocal,
       prazo,
       materiais,
       updatedAt: Date.now(),
@@ -282,16 +256,18 @@ export default function ModalIA({ open, onClose, meuNome: meuNomeProp, meuId: me
     setResposta(ok ? 'Rascunho salvo neste aparelho.' : 'Não consegui salvar o rascunho agora.')
   }
 
-  async function criarNoFirebase({ local }) {
-    const agora = Date.now()
-    const novo = push(ref(database, 'pedidos'))
+  async function criarNoFirebase() {
+    const authenticatedUid = String(auth.currentUser?.uid || '').trim()
+    if (!authenticatedUid || authenticatedUid !== meuId) {
+      throw new Error('A sessão mudou. Entre novamente antes de publicar o pedido.')
+    }
+
     const detalhes = [
       prazo ? `Prazo: ${prazo}` : '',
       materiais ? `Materiais/detalhes: ${materiais}` : '',
     ].filter(Boolean)
 
-    const payload = {
-      id: novo.key,
+    const draftPayload = {
       tipo: tipoPreview,
       modoPedido: 'geral',
       titulo: tituloFinal,
@@ -300,27 +276,21 @@ export default function ModalIA({ open, onClose, meuNome: meuNomeProp, meuId: me
       categoriaId: String(categoriaId || 'servicos_gerais'),
       categoriaLabel: categoria?.label || 'Serviços gerais',
       status: 'aberto',
-      local: local || null,
-      criador: { nome: meuNome || 'Anonimo', id: meuId || null },
+      ...(serviceLocation?.request ? { serviceLocation: serviceLocation.request } : {}),
+      criador: { nome: meuNome, id: authenticatedUid },
       urgencia: 'normal',
       emergencia: false,
       destaque: false,
       prioridade: 'normal',
       boost: null,
-      criadoEm: agora,
-      atualizadoEm: agora,
-      criadoEmServer: serverTimestamp(),
-      atualizadoEmServer: serverTimestamp(),
     }
+    const payload = await createAuthorizedClientOrder(draftPayload)
 
     try {
       window?.dispatchEvent?.(new CustomEvent('correaqui:pedido-criado', {
-        detail: { pedido: payload, otimista: true },
+        detail: { pedido: payload, otimista: false },
       }))
     } catch {}
-
-    await update(ref(database, `pedidos/${payload.id}`), payload)
-    await synchronizePublicRequest(payload.id)
 
     showCorreAquiTipOnce(CONTEXTUAL_TIP_IDS.pedidoCriado, {
       id: CONTEXTUAL_TIP_IDS.pedidoCriado,
@@ -336,28 +306,29 @@ export default function ModalIA({ open, onClose, meuNome: meuNomeProp, meuId: me
   }
 
   async function publicarPedido() {
-    if (!mensagemLimpa || loading) return
+    if (!mensagemLimpa || loading || publishLockRef.current) return
+    publishLockRef.current = true
     setLoading(true)
     setResposta('')
 
     try {
-      const local = usarLocal ? await getLoc() : null
-      const payload = await criarNoFirebase({ local })
+      const payload = await criarNoFirebase()
       setResposta(`Pedido publicado: ${payload.categoriaLabel}${payload.valor != null ? ` - ${formatMoney(payload.valor)}` : ''}`)
       clearDraft()
       setTituloManual('')
       setMensagem('')
       setValorDigitado('')
       setCategoriaId('servicos_gerais')
-      setUsarLocal(true)
+      setServiceLocation(null)
       setPrazo('')
       setMateriais('')
       setDetalhesAbertos(false)
       window.setTimeout(() => onClose?.(), 650)
     } catch (error) {
       console.error(error)
-      setResposta('Não consegui publicar agora. Confira sua conexão e tente novamente.')
+      setResposta(error?.message || 'Não consegui publicar agora. Confira sua conexão e tente novamente.')
     } finally {
+      publishLockRef.current = false
       setLoading(false)
     }
   }
@@ -366,7 +337,7 @@ export default function ModalIA({ open, onClose, meuNome: meuNomeProp, meuId: me
     <div
       className="fixed inset-0 z-[100200] bg-white text-slate-950"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose?.()
+        if (!publishLockRef.current && !loading && event.target === event.currentTarget) onClose?.()
       }}
     >
       <div className="mx-auto flex h-[100dvh] w-full max-w-[720px] flex-col overflow-hidden bg-white">
@@ -374,7 +345,10 @@ export default function ModalIA({ open, onClose, meuNome: meuNomeProp, meuId: me
           <div className="flex items-center justify-between gap-3">
             <button
               type="button"
-              onClick={onClose}
+              onClick={() => {
+                if (!publishLockRef.current && !loading) onClose?.()
+              }}
+              disabled={loading}
               className="grid h-9 w-9 place-items-center rounded-full text-2xl font-light text-blue-950 transition hover:bg-slate-50 active:scale-95 md:h-11 md:w-11 md:text-3xl"
               aria-label="Fechar"
             >
@@ -383,6 +357,7 @@ export default function ModalIA({ open, onClose, meuNome: meuNomeProp, meuId: me
             <button
               type="button"
               onClick={salvarRascunho}
+              disabled={loading}
               className="rounded-full px-2.5 py-1.5 text-xs font-black text-blue-600 transition hover:bg-blue-50 active:scale-95 md:px-3 md:py-2 md:text-sm"
             >
               {rascunhoSalvo ? 'Rascunho salvo' : 'Salvar rascunho'}
@@ -549,35 +524,10 @@ export default function ModalIA({ open, onClose, meuNome: meuNomeProp, meuId: me
             </div>
           ) : null}
 
-          <label className="mt-3 flex items-center justify-between gap-3 rounded-[15px] border border-slate-100 bg-white px-3.5 py-3 shadow-[0_8px_20px_rgba(15,23,42,0.05)] md:mt-5 md:gap-4 md:rounded-[18px] md:px-4 md:py-4 md:shadow-[0_10px_26px_rgba(15,23,42,0.05)]">
-            <span className="flex min-w-0 items-center gap-2.5 md:gap-3">
-              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-blue-50 text-xl text-blue-600 md:h-10 md:w-10 md:rounded-2xl md:text-2xl">⌖</span>
-              <span className="min-w-0">
-                <span className="block text-sm font-black text-blue-950 md:text-base">Usar minha localização</span>
-                <span className="block text-xs font-semibold leading-snug text-slate-500 md:text-sm">
-                  Seu pedido será visível para pessoas perto desta área.
-                </span>
-              </span>
-            </span>
-            <span
-              className={[
-                'relative h-7 w-12 shrink-0 rounded-full p-1 transition md:h-8 md:w-14',
-                usarLocal ? 'bg-blue-600' : 'bg-slate-200',
-              ].join(' ')}
-            >
-              <input
-                type="checkbox"
-                checked={usarLocal}
-                onChange={(event) => {
-                  setUsarLocal(event.target.checked)
-                  setRascunhoSalvo(false)
-                }}
-                className="absolute inset-0 cursor-pointer opacity-0"
-                aria-label="Usar localização"
-              />
-              <span className={`block h-5 w-5 rounded-full bg-white shadow transition md:h-6 md:w-6 ${usarLocal ? 'translate-x-5 md:translate-x-6' : 'translate-x-0'}`} />
-            </span>
-          </label>
+          <div className="mt-3 md:mt-5">
+            <ServiceLocationPicker uid={meuId} value={serviceLocation} onChange={setServiceLocation} label="Endereço do pedido (opcional)" />
+            <p className="text-xs text-slate-600">Use o local do serviço para priorizar o pedido para profissionais que atendem essa região.</p>
+          </div>
 
           <section className="mt-3 rounded-[15px] border border-blue-100 bg-blue-50/65 p-3 md:mt-5 md:rounded-[18px] md:p-4">
             <h3 className="text-sm font-black text-blue-700 md:text-base">Prévia do seu pedido</h3>
@@ -586,7 +536,7 @@ export default function ModalIA({ open, onClose, meuNome: meuNomeProp, meuId: me
               <span className="text-slate-400">•</span>
               <span className="rounded-[11px] bg-white/75 px-2.5 py-1.5 md:rounded-[13px] md:px-3 md:py-2">R$ {valorFinal != null ? Number(valorFinal).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : 'A combinar'}</span>
               <span className="text-slate-400">•</span>
-              <span className="rounded-[11px] bg-white/75 px-2.5 py-1.5 md:rounded-[13px] md:px-3 md:py-2">{usarLocal ? '⌖ Com localização' : 'Sem localização'}</span>
+              <span className="rounded-[11px] bg-white/75 px-2.5 py-1.5 md:rounded-[13px] md:px-3 md:py-2">{serviceLocation?.request ? '⌖ Com localização' : 'Sem localização'}</span>
             </div>
           </section>
 

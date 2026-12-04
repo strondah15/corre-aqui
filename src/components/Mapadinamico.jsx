@@ -17,51 +17,122 @@ import {
   onDisconnect,
   remove,
   get,
+  getIfReadable,
   query,
+  orderByChild,
   limitToLast,
   runTransaction,
 } from '@/lib/firebaseDebug'
-import { getOnlineTimestamp, getUserOnlinePreference, isOnlineRecente, setUserOnlinePreference, splitUsuariosOnline } from '@/lib/presence'
-import { canPublishPublicAvailability, toPublicAvailabilityGrid } from '@/lib/publicAvailability'
-import { normalizePublicRequest } from '@/lib/publicRequests'
+import { getOnlineTimestamp, getUserOnlinePreference, isOnlineRecente, setUserOnlinePreference, splitUsuariosOnline, updateOwnPresence } from '@/lib/presence'
+import {
+  buildPublicAvailabilityPayload,
+  describePublicAvailabilityEligibility,
+  describePublicAvailabilityPayload,
+  getPublicAvailabilityEligibility,
+  PUBLIC_AVAILABILITY_HEARTBEAT_MS,
+} from '@/lib/publicAvailability'
+import { createClaimUiCheck, removePublicRequestCard, replacePublicRequestCards } from '@/lib/publicRequestClaimUi'
 import { deletePublicRequest, synchronizePublicRequest } from '@/lib/pedidoProjectionClient'
 import { subscribeParticipantAgendamentos } from '@/lib/agendamentos'
-import { createPrivateRequest, notifyPublicRequestAccepted, reconcilePrivateRequestInbox } from '@/lib/privateRequests'
-import { ATENDIMENTO_STATUS, normalizeAtendimentoStatus, transitionAtendimento } from '@/lib/atendimento'
+import {
+  notifyPublicRequestAccepted,
+  reconcilePrivateRequestInbox,
+  resolveContractableService,
+} from '@/lib/privateRequests'
+import { listPublicProfessionalServiceCatalog } from '@/lib/professionalServicesClient'
+import { ATENDIMENTO_STATUS, normalizeAtendimentoStatus, normalizeServiceAttendanceStatus, transitionAtendimento } from '@/lib/atendimento'
 import { contabilizarAtendimentoFinalizado } from '@/lib/atendimentoRewards'
 import { TUTORIAL_ACTIONS, TUTORIAL_EVENTS } from '@/lib/tutorial/tutorialConfig'
 import { CONTEXTUAL_TIP_IDS } from '@/lib/tutorial/contextualTipsConfig'
 import { showCorreAquiTipOnce } from '@/components/tutorial/TutorialProvider'
 import { createEventNotificationId } from '@/lib/eventNotifications'
 import { REQUEST_BOOST_PRODUCT_ID } from '@/lib/commercialProducts'
-import { canAppearInPublicDirectory, mergePublicProfileWithPresence } from '@/lib/publicWorkProfile'
+import {
+  canAppearInPublicDirectory,
+  getPublicCategoryIds,
+  getOwnPublicAvailabilityProfileNormalization,
+  mergePublicProfileWithPresence,
+  projectPublicProfileForWrite,
+} from '@/lib/publicWorkProfile'
+import { resolveLegacyAccountState } from '@/lib/legacyAccountState'
 import { registrarMensagemSistemaConfiavel } from '@/lib/trustedSystemChat'
 import { saveCanonicalServiceRating } from '@/lib/serviceRatings'
+import { getIndexedPublicPedidoIds, getIndexedPublicPedidoRevisionKey, isPedidoParticipant } from '@/lib/conversations'
+import { subscribeSessionEnding } from '@/lib/sessionLogout'
+import { createChatHref, getChatOriginFromContext, prefetchChatRoute } from '@/lib/chatNavigation'
+import { ensureClientDirectRequestAccess } from '@/lib/subscriptionClient'
+import { attendancePricePresentation } from '@/lib/attendancePricing'
+import { summarizeAttendanceEarnings } from '@/lib/attendanceEarnings'
+import { formatServicePriceCents } from '@/lib/servicePricing'
+import { useActiveAttendancePricing, useAttendanceEarnings } from '@/hooks/useAttendancePricing'
+import { useNotificationFeed } from '@/components/NotificationFeedProvider'
+import NotificationBadge from '@/components/NotificationBadge'
+import { AccountIcon, AccountProfileMenu } from '@/components/AccountNavigation'
+import { acceptsImmediateWork } from '@/lib/accountPreferences'
+import { canStartWorkNow } from '@/lib/professionalAvailability'
+import { classifyPublicOrderArea, ORDER_AREA_LABELS, ORDER_AREA_PRIORITY, publicOrderPosition } from '@/lib/serviceGeography'
+import { openOrderPageQuery, readOpenOrderPage, useOwnOrderPolicy } from '@/lib/publicOrderFeed'
+import { orderMapLocations } from '@/lib/mapDiscovery'
+import AttendanceEarningsPanel from '@/components/AttendanceEarningsPanel'
 
-import PerfilDrawer from '@/components/PerfilDrawer'
-import ModalIA from './ModalIA'
-import ModalAgenda from './ModalAgenda'
-import ChatMensagens from './ChatMensagens'
-import ListaConversas from './ListaConversas'
-import MeusPedidosCliente from '@/components/MeusPedidosCliente'
-import AgendaProfissional from '@/components/AgendaProfissional'
-import CentralNotificacoes from '@/components/CentralNotificacoes'
-import PainelProblemasDenuncias from '@/components/PainelProblemasDenuncias'
 import StatusFluxoServico from '@/components/StatusFluxoServico'
 import LogoCorreAqui from '@/components/LogoCorreAqui'
 import AvaliacaoAtendimentoModal from '@/components/AvaliacaoAtendimentoModal'
+import {
+  ClientHomeSkeleton,
+  FullScreenModalSkeleton,
+  ListPanelSkeleton,
+  ModalCardSkeleton,
+  ProfileDrawerSkeleton,
+} from '@/components/LoadingSkeletons'
 
 // ✅ NOVOS COMPONENTES
 import BottomBar from '@/components/BottomBar'
 
-import ClienteHome from '@/components/ClienteHome'
-import ListaProfissionais from '@/components/ListaProfissionais'
-import PerfilPublico from '@/components/PerfilPublico'
-
 // ✅ CATEGORIAS
 import { CATEGORIES, categoryMatches, getCanonicalCategoryId, getCategoryById } from '@/constants/categories'
 
+function AgendaPanelLoading() {
+  return <ListPanelSkeleton label="Carregando agenda" rows={3} />
+}
+
+function InboxPanelLoading() {
+  return <ListPanelSkeleton label="Carregando comunicação" rows={4} />
+}
+
+function OrdersPanelLoading() {
+  return <ListPanelSkeleton label="Carregando pedidos" rows={3} />
+}
+
+function LightPanelLoading() {
+  return <ListPanelSkeleton label="Carregando conteúdo" rows={3} />
+}
+
+function CreationModalLoading() {
+  return <FullScreenModalSkeleton label="Carregando criação de pedido" />
+}
+
+function AgendaModalLoading() {
+  return <ModalCardSkeleton label="Carregando agendamento" />
+}
+
+function PublicProfileLoading() {
+  return <ModalCardSkeleton label="Carregando perfil profissional" />
+}
+
 const MapinhaModal = dynamic(() => import('./MapinhaModal'), { ssr: false })
+const DiscoveryMapData = dynamic(() => import('./DiscoveryMapData'), { ssr: false })
+const LazyClienteHome = dynamic(() => import('@/components/ClienteHome'), { loading: ClientHomeSkeleton })
+const PerfilDrawer = dynamic(() => import('@/components/PerfilDrawer'), { loading: ProfileDrawerSkeleton })
+const ModalIA = dynamic(() => import('./ModalIA'), { loading: CreationModalLoading })
+const ModalAgenda = dynamic(() => import('./ModalAgenda'), { loading: AgendaModalLoading })
+const ListaConversas = dynamic(() => import('@/components/ListaConversas'), { loading: InboxPanelLoading })
+const CorreCommunicationCenter = dynamic(() => import('@/components/CorreCommunicationCenter'), { loading: InboxPanelLoading })
+const MeusPedidosCliente = dynamic(() => import('@/components/MeusPedidosCliente'), { loading: OrdersPanelLoading })
+const AgendaProfissional = dynamic(() => import('@/components/AgendaProfissional'), { loading: AgendaPanelLoading })
+const CentralNotificacoes = dynamic(() => import('@/components/CentralNotificacoes'), { loading: LightPanelLoading })
+const PainelProblemasDenuncias = dynamic(() => import('@/components/PainelProblemasDenuncias'), { loading: LightPanelLoading })
+const PerfilPublico = dynamic(() => import('@/components/PerfilPublico'), { loading: PublicProfileLoading })
 const COMMERCIAL_HIGHLIGHTS_UI_ENABLED = false
 
 /* =======================
@@ -87,18 +158,37 @@ const compactCategoryLabel = (label, max = 12) => {
 const DEBUG_PRESENCE =
   process.env.NODE_ENV !== 'production' || process.env.NEXT_PUBLIC_DEBUG_PRESENCE === 'true'
 const DEBUG_NAV_PERF = process.env.NODE_ENV !== 'production'
+const DEBUG_PUBLIC_REQUESTS = process.env.NODE_ENV !== 'production'
 const LIST_STATE_PREFIX = 'correAqui:listState:v2'
 const LIST_RETURN_FLAG = 'correAqui:returningToList'
 const PEDIDOS_PAGE_SIZE = 10
+const RECENT_DIRECTORY_PROFILE_LIMIT = 48
+const ONLINE_PROFILE_LIMIT = 48
+const EMPTY_PAGE_HISTORY = []
 const PEDIDO_NOVO_MS = 24 * 60 * 60 * 1000
 const PEDIDO_RECENTE_MS = 3 * 24 * 60 * 60 * 1000
 const PEDIDO_ANTIGO_MS = 7 * 24 * 60 * 60 * 1000
-let pedidosCache = []
-let pedidosCacheReady = false
 
 function debugPresence(message, data = {}) {
   if (!DEBUG_PRESENCE) return
   console.log(`[PRESENCE] ${message}`, data)
+}
+
+function debugPublicAvailability(data = {}) {
+  if (!DEBUG_PRESENCE) return
+  console.log('[PUBLIC_AVAILABILITY]', data)
+}
+
+function debugLegacyOnline(data = {}) {
+  if (process.env.NODE_ENV === 'production') return
+  console.log('[LEGACY_ONLINE]', JSON.stringify(data))
+}
+
+function canonicalWorkRole(accountState = {}) {
+  if (accountState.isCorre && accountState.isProfissional) return 'both'
+  if (accountState.isProfissional) return 'professional'
+  if (accountState.isCorre) return 'corre'
+  return 'client'
 }
 
 function CorreHeroSpeedIcon({ className = '' }) {
@@ -193,10 +283,7 @@ async function getMyLocation() {
 
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        debugPresence('localizacao permitida', {
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-        })
+        debugPresence('localizacao aproximada disponivel', { available: true })
         resolve({
           lat: pos.coords.latitude,
           lng: pos.coords.longitude,
@@ -205,7 +292,6 @@ async function getMyLocation() {
       (error) => {
         debugPresence('localizacao negada', {
           code: error?.code || null,
-          message: error?.message || 'sem detalhe',
         })
         resolve(null)
       },
@@ -254,6 +340,7 @@ const boostInfo = (p) => {
 const PEDIDO_ATIVO_STATUSES = [
   ATENDIMENTO_STATUS.ACEITO,
   ATENDIMENTO_STATUS.EM_ANDAMENTO,
+  ATENDIMENTO_STATUS.A_CAMINHO,
   ATENDIMENTO_STATUS.CHEGOU,
   ATENDIMENTO_STATUS.AGUARDANDO_CONFIRMACAO,
   'aguardando_inicio',
@@ -262,14 +349,19 @@ const PEDIDO_ATIVO_STATUSES = [
 const isPedidoAtivoStatus = (status) => PEDIDO_ATIVO_STATUSES.includes(normalizeAtendimentoStatus(status))
 
 const getProximoPassoPedido = (p, meuId) => {
-  const status = normalizeAtendimentoStatus(p?.status)
+  const status = normalizeServiceAttendanceStatus({
+    status: p?.status,
+    kind: 'pedido',
+    type: p?.tipo,
+    record: p,
+  })
   const souCliente = !!meuId && String(p?.criador?.id || '') === String(meuId)
   const souAceitador = !!meuId && String(p?.aceite?.id || '') === String(meuId)
 
-  if (status === ATENDIMENTO_STATUS.ACEITO && souCliente) return 'O profissional aceitou. Aguarde o inicio do atendimento.'
-  if (status === ATENDIMENTO_STATUS.ACEITO && souAceitador) return 'Confira os detalhes e toque em Iniciar atendimento.'
-  if (status === ATENDIMENTO_STATUS.EM_ANDAMENTO && souCliente) return 'O profissional esta a caminho.'
-  if (status === ATENDIMENTO_STATUS.EM_ANDAMENTO && souAceitador) return 'Quando chegar, informe ao cliente pelo botao de chegada.'
+  if (status === ATENDIMENTO_STATUS.EM_ANDAMENTO && souCliente) return 'O profissional aceitou. Combine os detalhes pelo chat.'
+  if (status === ATENDIMENTO_STATUS.EM_ANDAMENTO && souAceitador) return 'Combine os detalhes e marque no chat quando estiver a caminho.'
+  if (status === ATENDIMENTO_STATUS.A_CAMINHO && souCliente) return 'O profissional informou que está a caminho.'
+  if (status === ATENDIMENTO_STATUS.A_CAMINHO && souAceitador) return 'Quando chegar, informe ao cliente pelo tracker do chat.'
   if (status === ATENDIMENTO_STATUS.CHEGOU && souCliente) return 'O profissional informou que chegou ao local.'
   if (status === ATENDIMENTO_STATUS.CHEGOU && souAceitador) return 'Solicite a finalizacao quando concluir o servico.'
   if (status === ATENDIMENTO_STATUS.AGUARDANDO_CONFIRMACAO && souCliente) return 'Confirme a conclusao para finalizar o atendimento.'
@@ -280,8 +372,8 @@ const getProximoPassoPedido = (p, meuId) => {
 
   if (p?.problemaServico) return 'Problema registrado. Acompanhe pelo chat até resolver.'
   if (status === 'aberto') return 'Aguardando alguém aceitar.'
-  if (status === 'aguardando_inicio' && souCliente) return 'O profissional aceitou. Aguarde o início do atendimento.'
-  if (status === 'aguardando_inicio' && souAceitador) return 'Confira os detalhes e toque em Iniciar atendimento.'
+  if (status === 'aguardando_inicio' && souCliente) return 'O profissional aceitou. Combine os detalhes pelo chat.'
+  if (status === 'aguardando_inicio' && souAceitador) return 'Combine os detalhes pelo chat antes do deslocamento.'
   if (status === 'em_atendimento' && souCliente) return 'Atendimento em andamento. Combine tudo pelo chat.'
   if (status === 'em_atendimento' && souAceitador) return 'Atendimento em andamento. Use o chat como central.'
   if (isPedidoAtivoStatus(status) && souCliente) return 'Combine no chat e confirme quando o serviço terminar.'
@@ -403,6 +495,41 @@ const getFreshnessBadgeClass = (status) => {
   if (status === 'antigo') return 'bg-amber-50 text-amber-700 ring-amber-200'
   if (status === 'sem_data') return 'bg-slate-100 text-slate-600 ring-slate-200'
   return 'bg-blue-50 text-blue-700 ring-blue-200'
+}
+
+function getPedidoListExclusionReason({
+  pedido,
+  filtro,
+  meuId,
+  isProfissional,
+  categoriaFiltro,
+  buscaTerm,
+  now,
+}) {
+  const modo = String(pedido?.modoPedido || 'geral').toLowerCase()
+  if (modo === 'profissional' && !isProfissional) return 'professional_role_required'
+
+  const status = normalizeAtendimentoStatus(pedido?.status)
+  if (filtro === 'abertos' && status !== ATENDIMENTO_STATUS.ABERTO) return 'status_not_open'
+  if (filtro === 'meus' && (pedido?.aceite?.id !== meuId || !isPedidoAtivoStatus(status))) return 'not_accepted_by_current_user'
+  if (filtro === 'finalizados' && (status !== ATENDIMENTO_STATUS.FINALIZADO || !isPedidoParticipant(pedido, meuId))) {
+    return 'not_finalized_participant'
+  }
+  if (status === ATENDIMENTO_STATUS.ABERTO && !getRequestFreshness(pedido, now).visibleInPublicList) return 'expired'
+
+  const category = pedido?.categoriaId ?? pedido?.categoria ?? pedido?.category ?? null
+  if (categoriaFiltro === 'sem' && category) return 'category_filter'
+  if (categoriaFiltro !== 'todas' && categoriaFiltro !== 'sem' && !categoryMatches(category, categoriaFiltro)) return 'category_filter'
+
+  if (buscaTerm) {
+    const matches =
+      String(pedido?.titulo || '').toLowerCase().includes(buscaTerm) ||
+      String(pedido?.descricao || '').toLowerCase().includes(buscaTerm) ||
+      String(pedido?.criador?.nome || '').toLowerCase().includes(buscaTerm)
+    if (!matches) return 'search_filter'
+  }
+
+  return ''
 }
 
 const formatDataHora = (v) => {
@@ -563,16 +690,6 @@ const formatMoneyBR = (value) => {
     currency: 'BRL',
     minimumFractionDigits: 2,
   })
-}
-
-const getValorPedido = (value) => {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : 0
-  const normalized = String(value || '')
-    .replace(/[^\d,.-]/g, '')
-    .replace(/\./g, '')
-    .replace(',', '.')
-  const n = Number(normalized)
-  return Number.isFinite(n) ? n : 0
 }
 
 const getLatLngFrom = (obj) => {
@@ -1156,140 +1273,27 @@ function GlobalProfileFab({ fotoURL, avatarEmoji, iniciais, count = 0, onClick, 
   )
 }
 
-function ProfileMenuRow({ icon, label, count = 0, onClick }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="flex h-12 w-full items-center gap-3 rounded-2xl px-3 text-left text-sm font-bold text-slate-100 transition hover:bg-white/[0.08] active:scale-[0.99]"
-    >
-      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-white/10 text-base">{icon}</span>
-      <span className="min-w-0 flex-1 truncate">{label}</span>
-      {count > 0 ? (
-        <span className="grid h-5 min-w-5 place-items-center rounded-full bg-rose-500 px-1 text-[10px] font-black text-white">
-          {count > 99 ? '99+' : count}
-        </span>
-      ) : null}
-      <span className="text-lg text-slate-400">›</span>
-    </button>
-  )
-}
-
-function GlobalProfileMenu({
-  open,
-  onClose,
-  nome,
-  fotoURL,
-  avatarEmoji,
-  iniciais,
-  nota,
-  avaliacoes,
-  emServico,
-  clientePedidosCount,
-  unreadInbox,
-  problemasCount,
-  onDados,
-  onEnderecos,
-  onHistorico,
-  onFavoritos,
-  onAvaliacoesCliente,
-  onPerfilProfissional,
-  onPortfolio,
-  onAgenda,
-  onGanhos,
-  onAvaliacoesRecebidas,
-  onConfiguracoes,
-  onAjuda,
-}) {
-  if (!open) return null
-
-  return (
-    <div className="fixed inset-0 z-[100002] bg-slate-950/58 px-3 py-4 backdrop-blur-sm" onClick={onClose}>
-      <div
-        className="ml-auto flex h-full w-full max-w-[390px] flex-col overflow-hidden rounded-[28px] border border-white/10 bg-[#0b1628] text-white shadow-[0_30px_100px_rgba(2,6,23,0.55)]"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-4">
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="grid h-16 w-16 shrink-0 place-items-center overflow-hidden rounded-full border-2 border-[#ffd91a] bg-white text-lg font-black text-blue-700">
-              {fotoURL ? (
-                <span className="h-full w-full bg-cover bg-center" style={{ backgroundImage: `url(${fotoURL})` }} />
-              ) : avatarEmoji ? (
-                <span>{avatarEmoji}</span>
-              ) : (
-                <span>{iniciais}</span>
-              )}
-            </div>
-            <div className="min-w-0">
-              <div className="truncate text-lg font-black">{nome || 'Corre Aqui'}</div>
-              <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs font-black">
-                <span className="rounded-full bg-[#ffd91a] px-2 py-1 text-blue-950">
-                  {nota > 0 ? `★ ${nota.toFixed(1)}` : 'Novo'}
-                  {avaliacoes ? ` (${avaliacoes})` : ''}
-                </span>
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/14 px-2 py-1 text-emerald-300">
-                  <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                  {emServico ? 'Em serviço' : 'Online'}
-                </span>
-              </div>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl border border-white/10 bg-white/8 text-lg font-black transition hover:bg-white/12"
-            aria-label="Fechar menu"
-          >
-            ×
-          </button>
-        </div>
-
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
-          <section className="rounded-[22px] border border-white/8 bg-white/[0.045] p-2">
-            <div className="px-3 pb-1 pt-2 text-xs font-black uppercase tracking-[0.14em] text-violet-300">Minha conta cliente</div>
-            <ProfileMenuRow icon="👤" label="Dados pessoais" onClick={onDados} />
-            <ProfileMenuRow icon="📍" label="Endereços" onClick={onEnderecos} />
-            <ProfileMenuRow icon="🧾" label="Histórico de pedidos" count={clientePedidosCount} onClick={onHistorico} />
-            <ProfileMenuRow icon="♥" label="Favoritos" onClick={onFavoritos} />
-            <ProfileMenuRow icon="★" label="Avaliações como cliente" onClick={onAvaliacoesCliente} />
-          </section>
-
-          <section className="rounded-[22px] border border-white/8 bg-white/[0.045] p-2">
-            <div className="px-3 pb-1 pt-2 text-xs font-black uppercase tracking-[0.14em] text-cyan-300">Área profissional</div>
-            <ProfileMenuRow icon="👤" label="Meu perfil profissional" onClick={onPerfilProfissional} />
-            <ProfileMenuRow icon="💼" label="Portfólio de serviços" onClick={onPortfolio} />
-            <ProfileMenuRow icon="📅" label="Agenda" onClick={onAgenda} />
-            <ProfileMenuRow icon="💰" label="Ganhos" onClick={onGanhos} />
-            <ProfileMenuRow icon="★" label="Avaliações recebidas" onClick={onAvaliacoesRecebidas} />
-          </section>
-
-          <section className="rounded-[22px] border border-white/8 bg-white/[0.045] p-2">
-            <ProfileMenuRow icon="⚙" label="Configurações" count={problemasCount} onClick={onConfiguracoes} />
-            <ProfileMenuRow icon="?" label="Ajuda e suporte" count={unreadInbox} onClick={onAjuda} />
-          </section>
-        </div>
-      </div>
-    </div>
-  )
-}
-
-export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {}) {
+export default function Mapadinamico({ initialMode = 'corre', clientHome: ClientHome = LazyClienteHome, onBackToMode } = {}) {
   const router = useRouter()
   const [tab, setTab] = useState('corre') // corre | inbox | agenda
-  const [clientePainelBaixo, setClientePainelBaixo] = useState('') // '' | meusPedidos | conversas | chat
+  const [correCommunicationTab, setCorreCommunicationTab] = useState('conversations')
+  const [clientePainelBaixo, setClientePainelBaixo] = useState('') // '' | meusPedidos | conversas
 
   const [modoApp, setModoApp] = useState(initialMode === 'cliente' || initialMode === 'corre' ? initialMode : 'corre') // cliente | corre
   const [openPerfil, setOpenPerfil] = useState(false)
   const [openProfileMenu, setOpenProfileMenu] = useState(false)
   const [perfilInitialTab, setPerfilInitialTab] = useState('config')
   const [perfilInitialProfSection, setPerfilInitialProfSection] = useState('')
+  const profileReturnMenuRef = useRef(false)
   const [meuNome, setMeuNome] = useState('')
   const [meuId, setMeuId] = useState('')
+  const [authReady, setAuthReady] = useState(false)
 
   const [fotoURL, setFotoURL] = useState('')
   const [avatarEmoji, setAvatarEmoji] = useState('')
 
-  const [corres, setCorres] = useState(() => (pedidosCacheReady ? pedidosCache : []))
+  const [corres, setCorres] = useState([])
+  const [pedidosParticipantesRaw, setPedidosParticipantes] = useState([])
   const [cardAbertoId, setCardAbertoId] = useState(null)
 
   const [filtro, setFiltro] = useState('abertos')
@@ -1302,7 +1306,6 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
   const [clienteCorreBusca, setClienteCorreBusca] = useState('')
   const [clienteCorreCategoria, setClienteCorreCategoria] = useState('')
   const [openCorresLateral, setOpenCorresLateral] = useState(false)
-  const [buscaUsuarioMapa, setBuscaUsuarioMapa] = useState('')
   const [mapItem, setMapItem] = useState(null)
 
   // ✅ menu some quando mapa abre (MapinhaModal ou Ao Vivo)
@@ -1312,43 +1315,99 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
   const [openIA, setOpenIA] = useState(false)
 
   const [categoriaFiltro, setCategoriaFiltro] = useState('todas')
-  const [chatPedido, setChatPedido] = useState(null)
   const [editItem, setEditItem] = useState(null)
   const [editTitulo, setEditTitulo] = useState('')
   const [editDescricao, setEditDescricao] = useState('')
   const [editValor, setEditValor] = useState('')
 
   const [usersObj, setUsersObj] = useState({})
+  const [publicAvailabilityStatus, setPublicAvailabilityStatus] = useState({ loaded: false, error: '' })
   const [publicPortfolioObj, setPublicPortfolioObj] = useState({})
+  const [publicPortfolioMetaObj, setPublicPortfolioMetaObj] = useState({})
+  const [publicPortfolioStatus, setPublicPortfolioStatus] = useState({ loaded: false, error: '' })
   const [registeredUsersObj, setRegisteredUsersObj] = useState({})
+  const [registeredUsersStatus, setRegisteredUsersStatus] = useState({ loaded: false, error: '' })
   const [meuUserProfile, setMeuUserProfile] = useState(null)
+  const [meuUserProfileLoaded, setMeuUserProfileLoaded] = useState(false)
+  const [ownAvailabilityProfile, setOwnAvailabilityProfile] = useState(null)
+  const [ownAvailabilityProfileLoaded, setOwnAvailabilityProfileLoaded] = useState(false)
+  const profileNormalizationAttemptRef = useRef(null)
+  const [availabilityProfilesObj, setAvailabilityProfilesObj] = useState({})
+  const [availabilityNow, setAvailabilityNow] = useState(() => Date.now())
 
   const [toast, setToast] = useState(null)
   const [usuarioSelecionado, setUsuarioSelecionado] = useState(null)
+  const directoryReturnRef = useRef(null)
   const [agendaClienteUser, setAgendaClienteUser] = useState(null)
   const [agendaClienteService, setAgendaClienteService] = useState(null)
-  const [privateRequests, setPrivateRequests] = useState([])
+  const [directoryLocation, setDirectoryLocation] = useState(null)
+  const [agendaClienteType, setAgendaClienteType] = useState('agendamento')
+  const finishDirectoryProfile = useCallback((restore = false) => {
+    const pending = directoryReturnRef.current
+    directoryReturnRef.current = null
+    if (restore && pending?.viewer && auth.currentUser === pending.viewer) pending.resume()
+    else pending?.release()
+  }, [])
+  const [privateRequestsRaw, setPrivateRequests] = useState([])
+  const { orders: pedidosParticipantes, requests: privateRequests } = useActiveAttendancePricing(
+    meuId, pedidosParticipantesRaw, privateRequestsRaw,
+  )
+  const earningsRevision = useMemo(() => [...pedidosParticipantes, ...privateRequests]
+    .filter((record) => (record.profissionalId || record.aceite?.id) === meuId)
+    .map((record) => JSON.stringify([record.id, record.status, record.atendimento?.negociacao?.revisao ?? 0]))
+    .sort()
+    .join(','), [meuId, pedidosParticipantes, privateRequests])
+  const earnings = useAttendanceEarnings(meuId, {
+    enabled: Boolean(meuId && modoApp === 'corre' && ['corre', 'ganhos'].includes(tab)),
+    revision: earningsRevision,
+  })
+  const earnedToday = useMemo(() => summarizeAttendanceEarnings(earnings.rows, { period: 'dia' }).realizado, [earnings.rows])
+  const [privateRequestsStatus, setPrivateRequestsStatus] = useState({ contextKey: '', loading: false, error: '' })
   const [boostPedidoModal, setBoostPedidoModal] = useState(null)
   const [boostCheckoutLoading, setBoostCheckoutLoading] = useState(false)
   const [boostCheckoutResult, setBoostCheckoutResult] = useState(null)
-  const notificacoesInicializadasRef = useRef(false)
-  const notificacoesVistasRef = useRef(new Set())
   const recompensasEmCursoRef = useRef(new Set())
+  const recompensasNaoElegiveisRef = useRef(new Set())
+  const authoritativeAcceptLockRef = useRef('')
+  const navigationLockRef = useRef('')
+  const chatPrefetchesRef = useRef(new Set())
+  const orderPrefetchesRef = useRef(new Map())
   const showToast = useCallback((t) => setToast({ ms: 2800, ...t }), [])
+  const navigateOnce = useCallback((href, { replace = false } = {}) => {
+    if (!href || navigationLockRef.current) return false
+    navigationLockRef.current = href
+    if (replace) router.replace(href)
+    else router.push(href)
+    window.setTimeout(() => {
+      if (navigationLockRef.current === href) navigationLockRef.current = ''
+    }, 1200)
+    return true
+  }, [router])
 
-  const [loadingPedidos, setLoadingPedidos] = useState(() => !pedidosCacheReady)
+  useEffect(() => {
+    authoritativeAcceptLockRef.current = ''
+    navigationLockRef.current = ''
+    chatPrefetchesRef.current.clear()
+    orderPrefetchesRef.current.clear()
+  }, [meuId])
+
+  const [loadingPedidos, setLoadingPedidos] = useState(true)
   const [erroPedidos, setErroPedidos] = useState(null)
+  const [loadingPedidosParticipantes, setLoadingPedidosParticipantes] = useState(true)
+  const [erroPedidosParticipantes, setErroPedidosParticipantes] = useState(null)
   const [abrindoPedidoId, setAbrindoPedidoId] = useState(null)
   const [pedidosRenderLimit, setPedidosRenderLimit] = useState(PEDIDOS_PAGE_SIZE)
   const [pedidosFreshnessNow, setPedidosFreshnessNow] = useState(() => Date.now())
+  const [orderPage, setOrderPage] = useState(null)
+  const [orderPageStatus, setOrderPageStatus] = useState(null)
+  const publicPageHistory = orderPage?.uid === meuId ? orderPage.history : EMPTY_PAGE_HISTORY
+  const publicPageCursor = publicPageHistory.at(-1) || ''
+  const olderOrdersCursor = orderPageStatus?.uid === meuId && orderPageStatus.cursor === publicPageCursor ? orderPageStatus.older : ''
+  const currentWorkPolicy = useOwnOrderPolicy(meuId, authReady && modoApp === 'corre' && !openPerfil)
 
   const [aceitandoId, setAceitandoId] = useState(null)
-  const [atendimentoId, setAtendimentoId] = useState(null)
-  const [cancelandoId, setCancelandoId] = useState(null)
-  const [serviçondoId, setServiçondoId] = useState(null)
   const [excluindoId, setExcluindoId] = useState(null)
   const [salvandoEdicao, setSalvandoEdicao] = useState(false)
-  const [conclusaoPedido, setConclusaoPedido] = useState(null)
   const [avaliacaoPedido, setAvaliacaoPedido] = useState(null)
   const [avaliacaoNota, setAvaliacaoNota] = useState(5)
   const [avaliacaoComentario, setAvaliacaoComentario] = useState('')
@@ -1358,13 +1417,26 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
   const [problemaDescricao, setProblemaDescricao] = useState('')
   const [salvandoProblema, setSalvandoProblema] = useState(false)
 
+  const privateRequestsContextKey = meuId && (
+    (modoApp === 'corre' && tab === 'agenda')
+    || (modoApp === 'cliente' && clientePainelBaixo === 'meusPedidos')
+  )
+    ? `${meuId}:${modoApp}`
+    : ''
+  const privateRequestsLoading = Boolean(privateRequestsContextKey)
+    && (privateRequestsStatus.contextKey !== privateRequestsContextKey || privateRequestsStatus.loading)
+  const privateRequestsError = privateRequestsStatus.contextKey === privateRequestsContextKey
+    ? privateRequestsStatus.error
+    : ''
+
   const [unreadInbox, setUnreadInbox] = useState(0)
-  const [notificacoesNaoLidas, setNotificacoesNaoLidas] = useState(0)
+  const { feed: notificationFeed, observeOpenOrders } = useNotificationFeed(meuId)
+  const notificacoesNaoLidas = notificationFeed.unreadCount
+  const [correNoticesOpen, setCorreNoticesOpen] = useState(false)
   const [agendaPendentes, setAgendaPendentes] = useState(0)
   const [agendaConfirmados, setAgendaConfirmados] = useState(0)
   const [agendaRecusados, setAgendaRecusados] = useState(0)
   const [correDisponivel, setCorreDisponivel] = useState(() => getUserOnlinePreference())
-  const [ganhosModo, setGanhosModo] = useState('corre')
   const [bottomBarsHidden, setBottomBarsHidden] = useState(false)
   const [mostrarBuscaCorreFlutuante, setMostrarBuscaCorreFlutuante] = useState(false)
   const lastScrollYRef = useRef(0)
@@ -1378,31 +1450,39 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
   }, [])
 
   useEffect(() => {
-    if (!meuId || !Array.isArray(corres)) return
+    if (!meuId || !Array.isArray(pedidosParticipantes)) return
 
-    corres
+    pedidosParticipantes
       .filter((pedido) => (
         normalizeAtendimentoStatus(pedido?.status) === ATENDIMENTO_STATUS.FINALIZADO
         && String(pedido?.aceite?.id || '') === String(meuId)
         && pedido?.atendimento?.recompensasContabilizadas !== true
+        && !recompensasNaoElegiveisRef.current.has(pedido?.id)
       ))
       .forEach((pedido) => {
         if (recompensasEmCursoRef.current.has(pedido.id)) return
         recompensasEmCursoRef.current.add(pedido.id)
 
-        contabilizarAtendimentoFinalizado({ database, pedido, uid: meuId })
-          .catch((error) => console.warn('Nao foi possivel contabilizar as recompensas:', error))
+        contabilizarAtendimentoFinalizado({ pedidoId: pedido.id, expectedUid: meuId })
+          .catch((error) => {
+            if (error?.code === 'reward_before_activation' || error?.code === 'reward_legacy_state_ambiguous') {
+              recompensasNaoElegiveisRef.current.add(pedido.id)
+              return
+            }
+            console.warn('Nao foi possivel contabilizar o servico concluido:', error?.code || 'reward_request_failed')
+          })
           .finally(() => recompensasEmCursoRef.current.delete(pedido.id))
       })
-  }, [corres, meuId])
+  }, [pedidosParticipantes, meuId])
 
   const saveListState = useCallback((markReturning = false) => {
-    if (typeof window === 'undefined') return
+    if (typeof window === 'undefined' || !meuId) return
 
     try {
       window.sessionStorage.setItem(
         listStateKey,
         JSON.stringify({
+          uid: meuId,
           modoApp,
           tab,
           filtro,
@@ -1419,15 +1499,16 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
         window.sessionStorage.setItem(LIST_RETURN_FLAG, listStateKey)
       }
     } catch {}
-  }, [busca, cardAbertoId, categoriaFiltro, clientePainelBaixo, filtro, listStateKey, modoApp, tab])
+  }, [busca, cardAbertoId, categoriaFiltro, clientePainelBaixo, filtro, listStateKey, meuId, modoApp, tab])
 
   useEffect(() => {
-    if (typeof window === 'undefined') return undefined
+    if (typeof window === 'undefined' || !meuId) return undefined
 
     try {
       const raw = window.sessionStorage.getItem(listStateKey)
       const saved = raw ? JSON.parse(raw) : null
       if (!saved || Date.now() - Number(saved.ts || 0) > 10 * 60 * 1000) return undefined
+      if (String(saved.uid || '') !== String(meuId)) return undefined
 
       if (saved.modoApp === 'cliente' || saved.modoApp === 'corre') setModoApp(saved.modoApp)
       if (saved.tab) setTab(saved.tab)
@@ -1485,7 +1566,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
       }
     } catch {}
     return undefined
-  }, [listStateKey])
+  }, [listStateKey, meuId])
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined
@@ -1515,36 +1596,56 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
   /* =======================
      ✅ VOLTAR LIMPO PRA TELA DAS ABAS
   ======================= */
-  const voltarModoLimpo = () => {
+  const voltarModoLimpo = useCallback(() => {
     setOpenPerfil(false)
     setOpenIA(false)
-    setChatPedido(null)
     setMapItem(null)
     setOpenMapaAoVivo(false)
-    setBuscaUsuarioMapa('')
 
     if (typeof onBackToMode === 'function') {
       onBackToMode()
     }
+  }, [onBackToMode])
+
+  const abrirCriacaoCliente = useCallback(() => setOpenIA(true), [])
+  const abrirMapaCliente = useCallback(() => setOpenMapaAoVivo(true), [])
+  const abrirNotificacoesCliente = useCallback(() => setClientePainelBaixo('notificacoes'), [])
+  const abrirNotificacoesCorre = () => {
+    if (tab === 'inbox') setCorreCommunicationTab('notices')
+    else setCorreNoticesOpen(true)
   }
+
+  useEffect(() => {
+    if (!meuId) return
+    const url = new URL(window.location.href)
+    const painel = url.searchParams.get('painel')
+    if (painel === 'meusPedidos') {
+      setModoApp('cliente')
+      setClientePainelBaixo('meusPedidos')
+    } else if (painel === 'assinaturas' || painel === 'avaliacoes') {
+      setPerfilInitialTab(painel === 'assinaturas' ? 'assinaturas' : 'profissional')
+      setPerfilInitialProfSection(painel === 'avaliacoes' ? 'avaliacoes' : '')
+      setOpenPerfil(true)
+    } else return
+    url.searchParams.delete('painel')
+    window.history.replaceState(window.history.state, '', url)
+  }, [meuId])
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined
 
     lastScrollYRef.current = window.scrollY || document.documentElement.scrollTop || 0
     let ticking = false
+    let frame = 0
 
     const onScroll = () => {
       if (ticking) return
 
       ticking = true
-      window.requestAnimationFrame(() => {
+      frame = window.requestAnimationFrame(() => {
+        frame = 0
         const currentY = window.scrollY || document.documentElement.scrollTop || 0
         const diff = currentY - lastScrollYRef.current
-        const isMobile = window.innerWidth < 768
-        const buscaRect = buscaCorreTopoRef.current?.getBoundingClientRect()
-        const buscaTopoVisivel = !!buscaRect && buscaRect.bottom > 16 && buscaRect.top < 120
-
         if (currentY < 80) {
           setBottomBarsHidden(false)
         } else if (diff > 10) {
@@ -1553,7 +1654,12 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
           setBottomBarsHidden(false)
         }
 
-        setMostrarBuscaCorreFlutuante(isMobile && currentY > 80 && !buscaTopoVisivel)
+        if (modoApp === 'corre') {
+          const verificarBusca = window.innerWidth < 768 && currentY > 80
+          const buscaRect = verificarBusca ? buscaCorreTopoRef.current?.getBoundingClientRect() : null
+          const buscaTopoVisivel = !!buscaRect && buscaRect.bottom > 16 && buscaRect.top < 120
+          setMostrarBuscaCorreFlutuante(verificarBusca && !buscaTopoVisivel)
+        }
         lastScrollYRef.current = currentY
         ticking = false
       })
@@ -1563,18 +1669,29 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     window.addEventListener('resize', onScroll)
     onScroll()
     return () => {
+      if (frame) window.cancelAnimationFrame(frame)
       window.removeEventListener('scroll', onScroll)
       window.removeEventListener('resize', onScroll)
     }
-  }, [])
+  }, [modoApp])
 
   /* =======================
      0) Cache visual do avatar ate o Firebase carregar
   ======================= */
   useEffect(() => {
+    if (!meuId) {
+      setFotoURL('')
+      setAvatarEmoji('')
+      return
+    }
     if (meuId && (meuUserProfile || usersObj?.[meuId])) return
 
     try {
+      if (localStorage.getItem('meuId') !== meuId) {
+        setFotoURL('')
+        setAvatarEmoji('')
+        return
+      }
       const f =
         localStorage.getItem('fotoURL') ||
         localStorage.getItem('fotoUrl') ||
@@ -1585,86 +1702,6 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
       setAvatarEmoji(e || '')
     } catch {}
   }, [openPerfil, meuId, meuUserProfile, usersObj])
-
-  useEffect(() => {
-    notificacoesInicializadasRef.current = false
-    notificacoesVistasRef.current = new Set()
-  }, [meuId])
-
-  useEffect(() => {
-    if (!meuId) {
-      setNotificacoesNaoLidas(0)
-      navigator.clearAppBadge?.().catch?.(() => {})
-      return
-    }
-    const userAtual = meuUserProfile || {}
-    const notificacoesAtivas = userAtual?.profile?.notificacoes !== false
-    if (!notificacoesAtivas) {
-      setNotificacoesNaoLidas(0)
-      navigator.clearAppBadge?.().catch?.(() => {})
-      return
-    }
-
-    let rawLegacy = {}
-    let rawModern = {}
-    const emitLista = () => {
-      const merged = new Map()
-      const add = (id, n) => {
-        if (!n || typeof n !== 'object') return
-        const eventKey = String(
-          n.eventId ||
-          n.id ||
-          `${n.tipo || ''}|${n.pedidoId || n.privateRequestId || n.conversaId || ''}|${n.fromUid || n.autor?.id || ''}|${n.mensagem || n.titulo || ''}`
-        )
-        const current = merged.get(eventKey) || {}
-        const read = current.lida === true || current.read === true || n.lida === true || n.read === true
-        merged.set(eventKey, { ...current, ...n, id: eventKey, eventId: n.eventId || current.eventId || '', lida: read, read })
-      }
-      Object.entries(rawLegacy || {}).forEach(([id, n]) => add(id, n))
-      Object.entries(rawModern || {}).forEach(([id, n]) => add(id, n))
-      const lista = Array.from(merged.values())
-        .sort((a, b) => Number(b?.criadoEm || 0) - Number(a?.criadoEm || 0))
-
-      const unreadCount = lista.filter((n) => n?.lida !== true && n?.read !== true).length
-      setNotificacoesNaoLidas(unreadCount)
-      if (unreadCount > 0) navigator.setAppBadge?.(unreadCount).catch?.(() => {})
-      else navigator.clearAppBadge?.().catch?.(() => {})
-
-      if (!notificacoesInicializadasRef.current) {
-        lista.forEach((n) => notificacoesVistasRef.current.add(n.id))
-        notificacoesInicializadasRef.current = true
-        return
-      }
-
-      const nova = lista.find((n) => {
-        if (!n?.id || notificacoesVistasRef.current.has(n.id)) return false
-        if (n?.lida === true || n?.read === true) return false
-        if (n?.tipo === 'corre_aceito') return false
-        if (n?.autor?.id && String(n.autor.id) === String(meuId)) return false
-        return true
-      })
-
-      if (!nova) return
-
-      notificacoesVistasRef.current.add(nova.id)
-
-    }
-
-    const offLegacy = onValue(query(ref(database, `notificacoes/${meuId}`), limitToLast(20)), (snap) => {
-      rawLegacy = snap.val() || {}
-      emitLista()
-    })
-
-    const offModern = onValue(query(ref(database, `notifications/${meuId}`), limitToLast(20)), (snap) => {
-      rawModern = snap.val() || {}
-      emitLista()
-    })
-
-    return () => {
-      offLegacy()
-      offModern()
-    }
-  }, [meuId, meuUserProfile])
 
   /* =======================
      modoApp (prioriza initialMode)
@@ -1690,12 +1727,12 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
       localStorage.setItem('modoApp', modoApp)
     } catch {}
 
-    if (meuId) {
+    if (meuId && auth.currentUser?.uid === meuId) {
       const agoraPresence = Date.now()
       const onlineNow = modoApp === 'corre' && correDisponivel && getUserOnlinePreference()
       debugPresence('uid atual', meuId)
       debugPresence(`salvando status em presence/${meuId}`, { origem: 'modoApp', online: onlineNow })
-      update(ref(database, `presence/${meuId}`), {
+      updateOwnPresence(database, meuId, {
         modoAtual: modoApp,
         online: onlineNow,
         disponivel: onlineNow,
@@ -1721,56 +1758,181 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
   useEffect(() => {
     let off = () => {}
     try {
-      const nomeLS = localStorage.getItem('meuNome') || 'Anônimo'
-      setMeuNome(nomeLS)
-
       off = onAuthStateChanged(auth, (u) => {
+        setAuthReady(true)
+        setUnreadInbox(0)
+        setCorreNoticesOpen(false)
+        setClientePainelBaixo((previous) => previous === 'conversas' || previous === 'notificacoes' ? '' : previous)
+        setPrivateRequests([])
+        setPedidosParticipantes([])
+        setAgendaPendentes(0)
+        setAgendaConfirmados(0)
+        setAgendaRecusados(0)
+        setMeuUserProfile(null)
+        setMeuUserProfileLoaded(false)
+        setOwnAvailabilityProfile(null)
+        setOwnAvailabilityProfileLoaded(false)
+        setFotoURL('')
+        setAvatarEmoji('')
+        finishDirectoryProfile()
+        setUsuarioSelecionado(null)
+        setDirectoryLocation(null)
+        setMapItem(null)
+        setOpenMapaAoVivo(false)
+        setAgendaClienteUser(null)
+        setAgendaClienteService(null)
+        setOpenPerfil(false)
+        profileReturnMenuRef.current = false
         if (!u?.uid) {
           setMeuId('')
+          setMeuNome('')
           return
         }
         const uid = u.uid
         setMeuId(uid)
 
         const lsId = localStorage.getItem('meuId')
-        if (lsId !== uid) localStorage.setItem('meuId', uid)
-
-        const lsNome = localStorage.getItem('meuNome') || 'Anônimo'
-        setMeuNome(lsNome)
+        const sameCachedUser = lsId === uid
+        const lsNome = sameCachedUser ? localStorage.getItem('meuNome') || '' : ''
+        const lsFoto = sameCachedUser ? localStorage.getItem('fotoURL') || '' : ''
+        const lsAvatar = sameCachedUser ? localStorage.getItem('avatarEmoji') || '' : ''
+        if (!sameCachedUser) localStorage.setItem('meuId', uid)
+        setMeuNome(lsNome || u.displayName || 'Anônimo')
+        setFotoURL(lsFoto || u.photoURL || '')
+        setAvatarEmoji(lsAvatar)
       })
     } catch {
       setMeuNome('Anônimo')
       setMeuId('')
+      setAuthReady(true)
     }
     return () => off()
-  }, [])
+  }, [finishDirectoryProfile])
 
   /* =======================
-     ✅ Inbox unread count (leve)
+     ✅ Índice privado de conversas + pedidos participantes
   ======================= */
   useEffect(() => {
-    if (!meuId) {
+    if (!authReady) {
       setUnreadInbox(0)
-      return
+      setPedidosParticipantes([])
+      setLoadingPedidosParticipantes(true)
+      setErroPedidosParticipantes(null)
+      return undefined
     }
 
-    const cRef = query(ref(database, `conversas/${meuId}`), limitToLast(80))
+    if (!meuId) {
+      setUnreadInbox(0)
+      setPedidosParticipantes([])
+      setLoadingPedidosParticipantes(false)
+      setErroPedidosParticipantes(null)
+      return undefined
+    }
+
+    let cancelled = false
+    const effectUid = meuId
+    let indexedRevisionKey = null
+    let requestSequence = 0
+    setPedidosParticipantes([])
+    setLoadingPedidosParticipantes(true)
+    setErroPedidosParticipantes(null)
+
+    const cRef = ref(database, `conversas/${effectUid}`)
     const off = onValue(cRef, (snap) => {
+      if (cancelled || auth.currentUser?.uid !== effectUid) return
       const raw = snap.val() || {}
       const list = Object.values(raw)
       const total = list.reduce((acc, c) => acc + (c?.unread === true ? 1 : 0), 0)
       setUnreadInbox(total)
+
+      const pedidoIds = getIndexedPublicPedidoIds(raw)
+      const nextRevisionKey = getIndexedPublicPedidoRevisionKey(raw)
+      if (nextRevisionKey === indexedRevisionKey) return
+      indexedRevisionKey = nextRevisionKey
+
+      const currentSequence = ++requestSequence
+      setLoadingPedidosParticipantes(true)
+      setErroPedidosParticipantes(null)
+
+      if (!pedidoIds.length) {
+        setPedidosParticipantes([])
+        setLoadingPedidosParticipantes(false)
+        return
+      }
+
+      void Promise.allSettled(
+        pedidoIds.map(async (pedidoId) => {
+          if (cancelled || auth.currentUser?.uid !== effectUid) return null
+
+          const publicSnapshot = await get(ref(database, `publicRequests/${pedidoId}`))
+          if (cancelled || auth.currentUser?.uid !== effectUid || !publicSnapshot.exists()) return null
+
+          const snapshot = await getIfReadable(ref(database, `pedidos/${pedidoId}`), {
+            source: 'Mapadinamico/conversas-participantes',
+          })
+          if (cancelled || auth.currentUser?.uid !== effectUid || !snapshot) return null
+          if (!snapshot.exists()) return null
+
+          const pedido = { id: pedidoId, ...(snapshot.val() || {}) }
+          return isPedidoParticipant(pedido, effectUid) ? normalizeLocal(pedido) : null
+        })
+      ).then((results) => {
+        if (cancelled || auth.currentUser?.uid !== effectUid || currentSequence !== requestSequence) return
+
+        const pedidos = results
+          .filter((result) => result.status === 'fulfilled' && result.value)
+          .map((result) => result.value)
+        const failure = results.find((result) => result.status === 'rejected')
+
+        setPedidosParticipantes(pedidos)
+        setLoadingPedidosParticipantes(false)
+
+        if (!failure) return
+        const error = failure.reason
+        const code = String(error?.code || '')
+        const permissionDenied = code.includes('PERMISSION_DENIED')
+        const message = permissionDenied
+          ? 'Sem permissão para ler seus pedidos participantes (Rules do RTDB).'
+          : error?.message || 'Erro ao carregar seus pedidos participantes.'
+        setErroPedidosParticipantes(message)
+        showToast({
+          type: 'error',
+          title: permissionDenied ? 'Sem permissão' : 'Erro ao ler seus pedidos',
+          message: permissionDenied
+            ? 'Confira as Rules do Realtime Database para pedidos participantes.'
+            : message,
+        })
+      })
+    }, (error) => {
+      if (cancelled || auth.currentUser?.uid !== effectUid) return
+      setUnreadInbox(0)
+      setPedidosParticipantes([])
+      setLoadingPedidosParticipantes(false)
+      const permissionDenied = String(error?.code || '').includes('PERMISSION_DENIED')
+      const message = permissionDenied
+        ? 'Sem permissão para ler o índice privado de pedidos (Rules do RTDB).'
+        : error?.message || 'Erro ao carregar o índice privado de pedidos.'
+      setErroPedidosParticipantes(message)
+      showToast({
+        type: 'error',
+        title: permissionDenied ? 'Sem permissão' : 'Erro ao ler seus pedidos',
+        message,
+      })
     })
 
-    return () => off()
-  }, [meuId])
+    return () => {
+      cancelled = true
+      requestSequence += 1
+      off()
+    }
+  }, [authReady, meuId, showToast])
 
 
   /* =======================
      ✅ Agenda counters
   ======================= */
   useEffect(() => {
-    if (!meuId) {
+    if (!meuId || modoApp !== 'corre') {
       setAgendaPendentes(0)
       setAgendaConfirmados(0)
       setAgendaRecusados(0)
@@ -1807,153 +1969,449 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     })
 
     return () => off()
-  }, [meuId])
+  }, [meuId, modoApp])
 
   useEffect(() => {
-    if (!meuId) {
+    if (!privateRequestsContextKey) {
       setPrivateRequests([])
+      setPrivateRequestsStatus({ contextKey: '', loading: false, error: '' })
       return undefined
     }
 
     let cancelled = false
+    let requestSequence = 0
+    setPrivateRequestsStatus({ contextKey: privateRequestsContextKey, loading: true, error: '' })
     const off = onValue(ref(database, `privateRequestInbox/${meuId}`), (snap) => {
+      const sequence = ++requestSequence
       const raw = snap.val() || {}
       const lista = Object.entries(raw)
         .map(([id, value]) => ({ id, ...(value || {}) }))
         .sort((a, b) => Number(b?.atualizadoEm || b?.criadoEm || 0) - Number(a?.atualizadoEm || a?.criadoEm || 0))
 
-      void reconcilePrivateRequestInbox({ database, uid: meuId, entries: lista }).then(({ valid }) => {
-        if (!cancelled) setPrivateRequests(valid)
+      void reconcilePrivateRequestInbox({ database, uid: meuId, entries: lista })
+        .then(({ valid }) => {
+          if (cancelled || sequence !== requestSequence || auth.currentUser?.uid !== meuId) return
+          setPrivateRequests(valid)
+          setPrivateRequestsStatus({ contextKey: privateRequestsContextKey, loading: false, error: '' })
+        })
+        .catch((error) => {
+          if (cancelled || sequence !== requestSequence || auth.currentUser?.uid !== meuId) return
+          console.warn('[PRIVATE_REQUESTS] erro reconciliando inbox', error)
+          setPrivateRequests([])
+          setPrivateRequestsStatus({
+            contextKey: privateRequestsContextKey,
+            loading: false,
+            error: 'Não foi possível carregar os pedidos diretos agora.',
+          })
+        })
+    }, (error) => {
+      if (cancelled || auth.currentUser?.uid !== meuId) return
+      requestSequence += 1
+      console.warn('[PRIVATE_REQUESTS] erro lendo inbox', error)
+      setPrivateRequests([])
+      setPrivateRequestsStatus({
+        contextKey: privateRequestsContextKey,
+        loading: false,
+        error: 'Não foi possível carregar os pedidos diretos agora.',
       })
-    }, () => {
-      if (!cancelled) setPrivateRequests([])
     })
 
     return () => {
       cancelled = true
       off()
     }
-  }, [meuId])
+  }, [meuId, privateRequestsContextKey])
 
   /* =======================
      2) Disponibilidade publica do Corre/Profissional
   ======================= */
   useEffect(() => {
-    if (!meuId) return
-    let cancelled = false
-
-    const availabilityRef = ref(database, `publicAvailability/${meuId}`)
-    const connectedRef = ref(database, '.info/connected')
-    const publicProfile = registeredUsersObj?.[meuId] || null
-    const canPublishAvailability = canPublishPublicAvailability({
-      mode: modoApp,
-      available: correDisponivel,
-      onlinePreference: getUserOnlinePreference(),
-      showOnlineStatus: publicProfile?.showOnlineStatus,
-      publicProfileReady: canAppearInPublicDirectory(publicProfile),
-    })
-    debugPresence('uid atual', meuId)
-    debugPresence('usando disponibilidade publica', `publicAvailability/${meuId}`)
-
-    if (!canPublishAvailability) {
-      remove(availabilityRef).catch((error) => console.error('[PRESENCE] erro limpando disponibilidade publica', error))
-      return
-    }
-
-    const writeOnline = async () => {
-      if (cancelled) return
-
-      const agoraPresence = Date.now()
-      const local = await getMyLocation()
-      if (cancelled) return
-      const publicGrid = toPublicAvailabilityGrid(local)
-      debugPresence(`salvando disponibilidade em publicAvailability/${meuId}`, {
-        origem: 'Mapadinamico/writeAvailability',
-        temLocalAproximado: !!publicGrid,
-      })
-
-      await set(availabilityRef, {
-        uid: meuId,
-        id: meuId,
-        online: true,
-        disponivel: true,
-        lastSeen: agoraPresence,
-        updatedAt: agoraPresence,
-        modoAtual: 'corre',
-        showOnlineStatus: true,
-        ...(publicGrid || {}),
-      })
-      debugPresence('disponibilidade publica salva', { uid: meuId })
-    }
-
-    const writeOffline = () => remove(availabilityRef).catch((error) => {
-      console.error('[PRESENCE] erro limpando disponibilidade publica', error)
-    })
-
-    const offConnected = onValue(connectedRef, async (snap) => {
-      const connected = !!snap.val()
-      debugPresence('conectado .info/connected', { uid: meuId, connected, origem: 'Mapadinamico' })
-      if (!connected || cancelled) return
-
-      try {
-        await onDisconnect(availabilityRef).remove()
-      } catch {}
-
-      try {
-        await writeOnline()
-      } catch (error) {
-        console.error('[PRESENCE] erro ao salvar presença', error)
-      }
-    })
-
-    const heartbeat = setInterval(() => {
-      writeOnline().catch((error) => console.error('[PRESENCE] erro ao salvar disponibilidade publica', error))
-    }, 15000)
-
-    const onExit = () => writeOffline()
-    window.addEventListener('beforeunload', onExit)
-    window.addEventListener('pagehide', onExit)
-
-    return () => {
-      cancelled = true
-      clearInterval(heartbeat)
-      offConnected()
-      window.removeEventListener('beforeunload', onExit)
-      window.removeEventListener('pagehide', onExit)
-      onExit()
-    }
-  }, [meuId, modoApp, correDisponivel, registeredUsersObj])
+    const refreshClock = window.setInterval(() => setAvailabilityNow(Date.now()), PUBLIC_AVAILABILITY_HEARTBEAT_MS)
+    return () => window.clearInterval(refreshClock)
+  }, [])
 
   useEffect(() => {
     if (!meuId) {
-      setMeuUserProfile(null)
+      setOwnAvailabilityProfile(null)
+      setOwnAvailabilityProfileLoaded(false)
       return undefined
     }
 
+    setOwnAvailabilityProfileLoaded(false)
     const off = onValue(
-      ref(database, `users/${meuId}`),
+      ref(database, `publicProfiles/${meuId}`),
       (snap) => {
-        setMeuUserProfile(snap.val() || null)
+        const value = snap.exists() ? { uid: meuId, id: meuId, ...(snap.val() || {}) } : null
+        setOwnAvailabilityProfile(value)
+        setOwnAvailabilityProfileLoaded(true)
+        debugPublicAvailability({
+          uid: meuId,
+          operation: 'read_own_public_profile',
+          exists: !!value,
+          fields: value ? Object.keys(value).sort() : [],
+          updatedAtNumeric: typeof value?.updatedAt === 'number' && Number.isFinite(value.updatedAt),
+          createdAtNumeric: typeof value?.createdAt === 'number' && Number.isFinite(value.createdAt),
+        })
       },
       (error) => {
-        console.warn('[PRESENCE] erro lendo meu perfil em users/{uid}', error)
+        setOwnAvailabilityProfile(null)
+        setOwnAvailabilityProfileLoaded(true)
+        console.warn('[PUBLIC_AVAILABILITY] erro lendo perfil publico proprio', {
+          uid: meuId,
+          errorCode: error?.code || 'unknown',
+        })
       }
     )
 
     return () => off()
   }, [meuId])
 
+  useEffect(() => {
+    if (!meuId || modoApp !== 'corre' || !ownAvailabilityProfileLoaded || !meuUserProfileLoaded) return undefined
+
+    const normalization = getOwnPublicAvailabilityProfileNormalization(ownAvailabilityProfile || {}, {
+      ownerProfile: meuUserProfile || {},
+      uid: meuId,
+    })
+    if (!normalization.required) {
+      profileNormalizationAttemptRef.current = null
+      return undefined
+    }
+    const owner = auth.currentUser
+    if (owner?.uid !== meuId) return undefined
+    const fields = Object.entries(normalization.patch).filter(([key]) => !['createdAt', 'updatedAt', 'atualizadoEm'].includes(key))
+    const signature = JSON.stringify(fields)
+    const now = Date.now()
+    const previous = profileNormalizationAttemptRef.current
+    if (previous?.owner === owner && previous.signature === signature && now - previous.started < 30_000) return undefined
+    profileNormalizationAttemptRef.current = { owner, signature, started: now }
+
+    const legacyState = resolveLegacyAccountState({
+      uid: meuId,
+      sources: [ownAvailabilityProfile, meuUserProfile],
+    })
+
+    let cancelled = false
+    debugLegacyOnline({
+      uid: meuId,
+      mode: modoApp,
+      legacyRoleDetected: legacyState.legacyAliases.length > 0,
+      canonicalRole: canonicalWorkRole(legacyState),
+      publicProfileExists: !!ownAvailabilityProfile,
+      normalizationResult: normalization.reason,
+      eligible: false,
+      reason: 'profile_normalization_pending',
+      setAttempted: false,
+      setSucceeded: false,
+      heartbeatStarted: false,
+    })
+    debugPublicAvailability({
+      uid: meuId,
+      operation: 'normalize_own_public_profile',
+      reason: normalization.reason,
+      fields: Object.keys(normalization.patch || {}).sort(),
+    })
+
+    void runTransaction(ref(database, `publicProfiles/${meuId}`), (current) => {
+      if (cancelled || auth.currentUser !== owner) return undefined
+      const freshNormalization = getOwnPublicAvailabilityProfileNormalization(current || {}, {
+        ownerProfile: meuUserProfile || {},
+        uid: meuId,
+      })
+      if (!freshNormalization.required) return undefined
+      return projectPublicProfileForWrite({ current, payload: freshNormalization.patch })
+    }, { applyLocally: false }).then((result) => {
+      if (!cancelled) {
+        debugPublicAvailability({ uid: meuId, operation: 'normalize_own_public_profile', result: 'success' })
+        debugLegacyOnline({
+          uid: meuId,
+          mode: modoApp,
+          legacyRoleDetected: legacyState.legacyAliases.length > 0,
+          canonicalRole: canonicalWorkRole(legacyState),
+          publicProfileExists: true,
+          normalizationResult: result?.committed ? 'normalized' : 'already_normalized',
+          eligible: false,
+          reason: 'awaiting_normalized_profile_snapshot',
+          setAttempted: false,
+          setSucceeded: false,
+          heartbeatStarted: false,
+        })
+      }
+    }).catch((error) => {
+      if (!cancelled) {
+        console.warn('[PUBLIC_AVAILABILITY] erro normalizando perfil publico proprio', {
+          uid: meuId,
+          errorCode: error?.code || 'unknown',
+        })
+        debugLegacyOnline({
+          uid: meuId,
+          mode: modoApp,
+          legacyRoleDetected: legacyState.legacyAliases.length > 0,
+          canonicalRole: canonicalWorkRole(legacyState),
+          publicProfileExists: !!ownAvailabilityProfile,
+          normalizationResult: 'failed',
+          eligible: false,
+          reason: 'profile_normalization_failed',
+          setAttempted: false,
+          setSucceeded: false,
+          heartbeatStarted: false,
+        })
+      }
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [meuId, meuUserProfile, meuUserProfileLoaded, modoApp, ownAvailabilityProfile, ownAvailabilityProfileLoaded])
+
+  useEffect(() => {
+    if (!meuId) return
+    let cancelled = false
+
+    const availabilityRef = ref(database, `publicAvailability/${meuId}`)
+    const connectedRef = ref(database, '.info/connected')
+    let availabilityDisconnectOperation = null
+    let heartbeatStarted = false
+    const pendingOperations = new Set()
+    const isAuthenticatedOwner = () => String(auth.currentUser?.uid || '') === String(meuId)
+    const trackOperation = (operation) => {
+      const tracked = Promise.resolve(operation)
+      pendingOperations.add(tracked)
+      tracked.then(
+        () => pendingOperations.delete(tracked),
+        () => pendingOperations.delete(tracked)
+      )
+      return tracked
+    }
+    const publicProfile = ownAvailabilityProfile
+    const onlinePreference = getUserOnlinePreference()
+    const normalization = getOwnPublicAvailabilityProfileNormalization(publicProfile || {}, {
+      ownerProfile: meuUserProfile || {},
+      uid: meuId,
+    })
+    const rawEligibility = getPublicAvailabilityEligibility({
+      mode: modoApp,
+      available: correDisponivel,
+      onlinePreference,
+      publicProfile,
+      publicProfileReady: ownAvailabilityProfileLoaded && canAppearInPublicDirectory(publicProfile),
+    })
+    const availabilityEligibility = modoApp === 'corre' && !meuUserProfileLoaded
+      ? { allowed: false, reason: 'owner_preferences_not_ready' }
+      : normalization.required
+        ? { allowed: false, reason: 'profile_normalization_pending' }
+        : modoApp === 'corre' && correDisponivel && onlinePreference && normalization.reason !== 'canonical_profile_ready'
+          ? { allowed: false, reason: normalization.reason }
+          : rawEligibility
+    const legacyState = resolveLegacyAccountState({
+      uid: meuId,
+      sources: [publicProfile, meuUserProfile],
+    })
+    const legacyTrace = {
+      uid: meuId,
+      mode: modoApp,
+      legacyRoleDetected: legacyState.legacyAliases.length > 0,
+      canonicalRole: canonicalWorkRole(legacyState),
+      publicProfileExists: !!publicProfile,
+      normalizationResult: normalization.required ? normalization.reason : 'canonical_profile_ready',
+      eligible: availabilityEligibility.allowed,
+      reason: availabilityEligibility.reason,
+    }
+    debugPresence('uid atual', meuId)
+    debugPresence('usando disponibilidade publica', `publicAvailability/${meuId}`)
+    debugPublicAvailability(describePublicAvailabilityEligibility({
+      uid: meuId,
+      eligibility: availabilityEligibility,
+      mode: modoApp,
+      available: correDisponivel,
+      onlinePreference,
+      publicProfile,
+    }))
+    debugLegacyOnline({
+      ...legacyTrace,
+      setAttempted: false,
+      setSucceeded: false,
+      heartbeatStarted,
+    })
+
+    if (!availabilityEligibility.allowed) {
+      debugPresence('disponibilidade publica nao elegivel', {
+        origem: 'Mapadinamico/writeAvailability',
+        reason: availabilityEligibility.reason,
+      })
+      debugPublicAvailability({ uid: meuId, operation: 'remove', reason: availabilityEligibility.reason })
+      const cleanup = isAuthenticatedOwner()
+        ? trackOperation(remove(availabilityRef)).catch((error) => console.error('[PRESENCE] erro limpando disponibilidade publica', error))
+        : Promise.resolve()
+      const unsubscribeSessionEnding = subscribeSessionEnding(meuId, () => cleanup)
+      return () => unsubscribeSessionEnding()
+    }
+
+    const writeOnline = async (source = 'heartbeat') => {
+      if (cancelled || !isAuthenticatedOwner()) return false
+
+      const local = await getMyLocation()
+      if (cancelled || !isAuthenticatedOwner()) return false
+      const payload = buildPublicAvailabilityPayload({ uid: meuId, location: local, now: Date.now() })
+      debugLegacyOnline({
+        ...legacyTrace,
+        reason: `${source}_set_attempt`,
+        setAttempted: true,
+        setSucceeded: false,
+        heartbeatStarted,
+      })
+      debugPresence(`salvando disponibilidade em publicAvailability/${meuId}`, {
+        origem: 'Mapadinamico/writeAvailability',
+        schema: describePublicAvailabilityPayload(payload),
+      })
+
+      try {
+        await trackOperation(set(availabilityRef, payload))
+      } catch (error) {
+        debugLegacyOnline({
+          ...legacyTrace,
+          eligible: true,
+          reason: `${source}_set_failed:${error?.code || 'unknown'}`,
+          setAttempted: true,
+          setSucceeded: false,
+          heartbeatStarted,
+        })
+        throw error
+      }
+      debugPresence('disponibilidade publica salva', { uid: meuId })
+      debugPublicAvailability({
+        uid: meuId,
+        operation: 'set',
+        result: 'success',
+        updatedAt: payload.updatedAt,
+      })
+      debugLegacyOnline({
+        ...legacyTrace,
+        eligible: true,
+        reason: `${source}_set_succeeded`,
+        setAttempted: true,
+        setSucceeded: true,
+        heartbeatStarted,
+      })
+      return true
+    }
+
+    const writeOffline = (reason = 'offline') => {
+      debugPublicAvailability({ uid: meuId, operation: 'remove', reason })
+      if (!isAuthenticatedOwner()) return Promise.resolve(false)
+      return trackOperation(remove(availabilityRef)).catch((error) => {
+        console.error('[PRESENCE] erro limpando disponibilidade publica', error)
+        return false
+      })
+    }
+
+    const offConnected = onValue(connectedRef, async (snap) => {
+      const connected = !!snap.val()
+      debugPresence('conectado .info/connected', { uid: meuId, connected, origem: 'Mapadinamico' })
+      if (!connected || cancelled || !isAuthenticatedOwner()) return
+
+      try {
+        availabilityDisconnectOperation = onDisconnect(availabilityRef)
+        await trackOperation(availabilityDisconnectOperation.remove())
+        debugPublicAvailability({ uid: meuId, operation: 'onDisconnect.remove', result: 'registered' })
+      } catch {}
+
+      try {
+        await writeOnline('connected')
+      } catch (error) {
+        console.error('[PRESENCE] erro ao salvar presença', error)
+      }
+    })
+
+    const heartbeat = setInterval(() => {
+      writeOnline('heartbeat').catch((error) => console.error('[PRESENCE] erro ao salvar disponibilidade publica', error))
+    }, PUBLIC_AVAILABILITY_HEARTBEAT_MS)
+    heartbeatStarted = true
+    debugLegacyOnline({
+      ...legacyTrace,
+      eligible: true,
+      reason: 'heartbeat_started',
+      setAttempted: false,
+      setSucceeded: false,
+      heartbeatStarted,
+    })
+
+    let stopped = false
+    let stopPromise = null
+    const stopAvailabilityRuntime = (reason, { removeAvailability = true } = {}) => {
+      if (stopped) return stopPromise || Promise.resolve()
+      stopped = true
+      cancelled = true
+      clearInterval(heartbeat)
+      offConnected()
+      window.removeEventListener('beforeunload', onExit)
+      window.removeEventListener('pagehide', onExit)
+      const disconnectCleanup = availabilityDisconnectOperation?.cancel?.().catch(() => {})
+      const availabilityCleanup = removeAvailability ? writeOffline(reason) : Promise.resolve()
+      const operationsInFlight = Array.from(pendingOperations)
+      stopPromise = Promise.allSettled([
+        ...operationsInFlight,
+        disconnectCleanup,
+        availabilityCleanup,
+      ]).then(() => undefined)
+      return stopPromise
+    }
+    const onExit = () => stopAvailabilityRuntime('page_exit')
+    const unsubscribeSessionEnding = subscribeSessionEnding(meuId, () => (
+      stopAvailabilityRuntime('session_logout', { removeAvailability: false })
+    ))
+    window.addEventListener('beforeunload', onExit)
+    window.addEventListener('pagehide', onExit)
+
+    return () => {
+      unsubscribeSessionEnding()
+      stopAvailabilityRuntime('effect_cleanup')
+    }
+  }, [meuId, meuUserProfile, meuUserProfileLoaded, modoApp, correDisponivel, ownAvailabilityProfile, ownAvailabilityProfileLoaded])
+
+  useEffect(() => {
+    if (!meuId) {
+      setMeuUserProfile(null)
+      setMeuUserProfileLoaded(false)
+      return undefined
+    }
+
+    const effectUid = meuId
+    let active = true
+    setMeuUserProfile(null)
+    setMeuUserProfileLoaded(false)
+
+    const off = onValue(
+      ref(database, `users/${effectUid}`),
+      (snap) => {
+        if (!active || auth.currentUser?.uid !== effectUid) return
+        setMeuUserProfile(snap.val() || null)
+        setMeuUserProfileLoaded(true)
+      },
+      (error) => {
+        if (!active || auth.currentUser?.uid !== effectUid) return
+        setMeuUserProfile(null)
+        setMeuUserProfileLoaded(true)
+        console.warn('[PRESENCE] erro lendo meu perfil em users/{uid}', error)
+      }
+    )
+
+    return () => {
+      active = false
+      off()
+    }
+  }, [meuId])
+
   const profissionalStats = useMemo(() => {
-    const meus = (Array.isArray(corres) ? corres : []).filter((pedido) => pedido?.aceite?.id === meuId)
+    const meus = (Array.isArray(pedidosParticipantes) ? pedidosParticipantes : [])
+      .filter((pedido) => pedido?.aceite?.id === meuId)
     const concluidos = meus.filter((pedido) => normalizeAtendimentoStatus(pedido?.status) === ATENDIMENTO_STATUS.FINALIZADO)
     const ativos = meus.filter((pedido) => isPedidoAtivoStatus(pedido?.status))
     const notas = concluidos
       .map((pedido) => Number(pedido?.avaliacao?.nota || pedido?.avaliacaoNota || 0))
       .filter((nota) => Number.isFinite(nota) && nota > 0)
-    const ganhosTotal = concluidos.reduce((sum, pedido) => sum + getValorPedido(pedido?.valor), 0)
     const taxaConclusao = meus.length ? Math.round((concluidos.length / meus.length) * 100) : 0
     const notaMedia = notas.length ? notas.reduce((sum, nota) => sum + nota, 0) / notas.length : 0
-    const ticketMedio = concluidos.length ? ganhosTotal / concluidos.length : 0
 
     const temposResposta = meus
       .map((pedido) => {
@@ -1975,64 +2433,44 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     }, {})
     const clientesRecorrentes = Object.values(conclusoesPorCliente).filter((total) => total >= 2).length
 
-    const hoje = new Date()
-    const semana = Array.from({ length: 7 }, (_, idx) => {
-      const date = new Date(hoje)
-      date.setDate(hoje.getDate() - (6 - idx))
-      const key = date.toISOString().slice(0, 10)
-      return {
-        key,
-        label: date.toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', ''),
-        value: 0,
-      }
-    })
-    const byKey = Object.fromEntries(semana.map((day) => [day.key, day]))
-
-    concluidos.forEach((pedido) => {
-      const ms = getMs(pedido?.concluidoEm || pedido?.atualizadoEm || pedido?.aceitoEm || pedido?.criadoEm)
-      if (!ms) return
-      const key = new Date(ms).toISOString().slice(0, 10)
-      if (byKey[key]) byKey[key].value += getValorPedido(pedido?.valor)
-    })
-
-    const ganhosSemana = semana.reduce((sum, item) => sum + Number(item.value || 0), 0)
-
     return {
       total: meus.length,
       ativos: ativos.length,
       concluidos: concluidos.length,
-      ganhosTotal,
-      ganhosSemana,
       taxaConclusao,
       notaMedia,
       avaliacoes: notas.length,
-      ticketMedio,
       tempoMedioRespostaMs,
       amostrasResposta: temposResposta.length,
       clientesRecorrentes,
-      semana,
     }
-  }, [corres, meuId])
+  }, [pedidosParticipantes, meuId])
 
-  /* =======================
-     3) Ler pedidos
-  ======================= */
   useEffect(() => {
-    if (pedidosCacheReady) {
-      setCorres(pedidosCache)
-      setLoadingPedidos(false)
-    } else {
+    if (!authReady) {
+      setCorres([])
       setLoadingPedidos(true)
+      setErroPedidos(null)
+      return undefined
     }
+
+    if (!meuId) {
+      setCorres([])
+      setLoadingPedidos(false)
+      setErroPedidos(null)
+      return undefined
+    }
+
+    setCorres([])
+    setLoadingPedidos(true)
     setErroPedidos(null)
 
-    const pedidosRef = ref(database, 'publicRequests')
-
     const off = onValue(
-      pedidosRef,
+      openOrderPageQuery(database, publicPageCursor),
       (snap) => {
-        const raw = snap.val() || {}
-        const lista = Object.entries(raw).map(([id, item]) => normalizeLocal(normalizePublicRequest(id, item)))
+        const { orders, older } = readOpenOrderPage(snap)
+        setOrderPageStatus({ uid: meuId, cursor: publicPageCursor, older })
+        const lista = replacePublicRequestCards(orders.map(normalizeLocal))
 
         // ✅ BOOST primeiro
         lista.sort((a, b) => {
@@ -2049,14 +2487,13 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
           return (tb || 0) - (ta || 0)
         })
 
-        pedidosCache = lista
-        pedidosCacheReady = true
         setCorres(lista)
         setLoadingPedidos(false)
         setErroPedidos(null)
       },
       (err) => {
         console.error('❌ erro ao ler pedidos:', err)
+        setCorres([])
         setLoadingPedidos(false)
 
         const code = err?.code || ''
@@ -2079,15 +2516,18 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     )
 
     return () => off()
-  }, [showToast])
+  }, [authReady, meuId, publicPageCursor, showToast])
 
   /* =======================
      4) Ler /publicAvailability (online)
   ======================= */
   useEffect(() => {
+    setPublicAvailabilityStatus({ loaded: false, error: '' })
+    setUsersObj({})
+    if (!meuId) return
     debugPresence('lendo disponibilidade publica', { path: 'publicAvailability', origem: 'Mapadinamico' })
     const off = onValue(
-      ref(database, 'publicAvailability'),
+      query(ref(database, 'publicAvailability'), orderByChild('lastSeen'), limitToLast(ONLINE_PROFILE_LIMIT)),
       (snap) => {
         const raw = snap.val() || {}
         debugPresence('total bruto de children em /publicAvailability', {
@@ -2095,53 +2535,155 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
           origem: 'Mapadinamico',
         })
         setUsersObj(raw)
+        setPublicAvailabilityStatus({ loaded: true, error: '' })
       },
       (error) => {
         console.warn('[PRESENCE] erro lendo publicAvailability', error)
+        setUsersObj({})
+        setPublicAvailabilityStatus({ loaded: true, error: 'Não foi possível carregar quem está online.' })
       }
     )
-    return () => off()
-  }, [])
-
-  useEffect(() => {
-    if (!meuId) {
-      setPublicPortfolioObj({})
-      return
-    }
-
-    const off = onValue(
-      ref(database, 'publicPortfolio'),
-      (snap) => {
-        setPublicPortfolioObj(snap.val() || {})
-      },
-      (error) => {
-        console.warn('[PORTFOLIO] erro lendo publicPortfolio', error)
-        setPublicPortfolioObj({})
-      }
-    )
-
     return () => off()
   }, [meuId])
+
+  useEffect(() => {
+    if (!meuId || modoApp !== 'cliente') {
+      setPublicPortfolioObj({})
+      setPublicPortfolioMetaObj({})
+      setPublicPortfolioStatus({ loaded: false, error: '' })
+      return undefined
+    }
+
+    if (!registeredUsersStatus.loaded) return undefined
+    const currentUser = auth.currentUser
+    if (!currentUser || currentUser.uid !== meuId) {
+      setPublicPortfolioObj({})
+      setPublicPortfolioMetaObj({})
+      setPublicPortfolioStatus({ loaded: true, error: 'Entre novamente para carregar os portfólios.' })
+      return undefined
+    }
+
+    const professionalIds = Object.entries(registeredUsersObj || {})
+      .filter(([, profile]) => (
+        profile
+        && typeof profile === 'object'
+        && profile.profileVisible !== false
+        && profile.visivel !== false
+        && (profile.isProfissional === true || profile.isCorre === true)
+      ))
+      .map(([uid]) => uid)
+      .slice(0, 300)
+    if (!professionalIds.length) {
+      setPublicPortfolioObj({})
+      setPublicPortfolioMetaObj({})
+      setPublicPortfolioStatus({ loaded: true, error: '' })
+      return undefined
+    }
+
+    const controller = new AbortController()
+    setPublicPortfolioStatus({ loaded: false, error: '' })
+    void listPublicProfessionalServiceCatalog({
+      user: currentUser,
+      expectedUid: meuId,
+      professionalIds,
+      signal: controller.signal,
+    }).then((result) => {
+      if (controller.signal.aborted) return
+      const portfolio = {}
+      const metadata = {}
+      Object.entries(result?.catalogs || {}).forEach(([uid, entry]) => {
+        portfolio[uid] = Array.isArray(entry?.services) ? entry.services : []
+        metadata[uid] = {
+          resolved: true,
+          source: String(entry?.source || 'none'),
+          portfolioSchemaVersion: Number(entry?.portfolioSchemaVersion || 0),
+        }
+      })
+      setPublicPortfolioObj(portfolio)
+      setPublicPortfolioMetaObj(metadata)
+      setPublicPortfolioStatus({ loaded: true, error: '' })
+    }).catch((error) => {
+      if (controller.signal.aborted) return
+      console.warn('[PORTFOLIO] catálogo público indisponível', { code: error?.code || 'unknown' })
+      setPublicPortfolioObj({})
+      setPublicPortfolioMetaObj({})
+      setPublicPortfolioStatus({ loaded: true, error: 'Não foi possível carregar os portfólios agora.' })
+    })
+
+    return () => controller.abort()
+  }, [meuId, modoApp, registeredUsersObj, registeredUsersStatus.loaded])
 
   useEffect(() => {
     if (!meuId) {
       setRegisteredUsersObj({})
+      setRegisteredUsersStatus({ loaded: false, error: '' })
       return
     }
 
+    setRegisteredUsersStatus({ loaded: false, error: '' })
     const off = onValue(
-      query(ref(database, 'publicProfiles'), limitToLast(300)),
+      query(ref(database, 'publicProfiles'), orderByChild('updatedAt'), limitToLast(RECENT_DIRECTORY_PROFILE_LIMIT)),
       (snap) => {
         setRegisteredUsersObj(snap.val() || {})
+        setRegisteredUsersStatus({ loaded: true, error: '' })
       },
       (error) => {
         console.warn('[CLIENTE_HOME] erro lendo publicProfiles', error)
         setRegisteredUsersObj({})
+        setRegisteredUsersStatus({ loaded: true, error: 'Não foi possível carregar os perfis agora.' })
       }
     )
 
     return () => off()
   }, [meuId])
+
+  const availabilityProfileIdsKey = useMemo(
+    () => JSON.stringify(Object.keys(usersObj || {}).sort()),
+    [usersObj]
+  )
+
+  useEffect(() => {
+    if (!meuId || availabilityProfileIdsKey === '[]') {
+      setAvailabilityProfilesObj({})
+      return undefined
+    }
+
+    let cancelled = false
+    const ids = JSON.parse(availabilityProfileIdsKey)
+    const missingIds = ids.filter((uid) => (
+      !registeredUsersObj?.[uid]
+      && String(uid) !== String(meuId)
+    ))
+
+    if (!missingIds.length) {
+      setAvailabilityProfilesObj({})
+      return undefined
+    }
+
+    void Promise.allSettled(missingIds.map(async (uid) => {
+        const snap = await get(ref(database, `publicProfiles/${uid}`))
+        return snap.exists() ? [uid, { uid, id: uid, ...(snap.val() || {}) }] : null
+    })).then((results) => {
+      if (cancelled) return
+      results.forEach((result, index) => {
+        if (result.status !== 'rejected') return
+        debugPublicAvailability({
+          uid: missingIds[index],
+          operation: 'read_profile_for_public_availability',
+          result: 'error',
+          errorCode: result.reason?.code || 'unknown',
+        })
+      })
+      const entries = results
+        .filter((result) => result.status === 'fulfilled' && result.value)
+        .map((result) => result.value)
+      setAvailabilityProfilesObj(Object.fromEntries(entries))
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [availabilityProfileIdsKey, meuId, registeredUsersObj])
 
   const registeredUsers = useMemo(() => {
     return Object.entries(registeredUsersObj || {})
@@ -2155,16 +2697,23 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
 
   const publicProfilesByUid = useMemo(() => {
     return new Map(
-      registeredUsers
+      Object.entries({
+        ...(availabilityProfilesObj || {}),
+        ...(registeredUsersObj || {}),
+        ...(ownAvailabilityProfile && meuId ? { [meuId]: ownAvailabilityProfile } : {}),
+      })
+        .map(([uid, profile]) => ({ uid, id: uid, ...(profile || {}) }))
+        .filter((profile) => canAppearInPublicDirectory(profile))
         .map((profile) => [String(profile?.uid || profile?.id || ''), profile])
         .filter(([uid]) => uid)
     )
-  }, [registeredUsers])
+  }, [availabilityProfilesObj, meuId, ownAvailabilityProfile, registeredUsersObj])
 
-  const { usuariosOnlineLista, usuariosOnlineMapa } = useMemo(() => {
-    const now = Date.now()
+  const { usuariosOnlineLista } = useMemo(() => {
+    const now = availabilityNow
     const publicPresence = Object.fromEntries(
       Object.entries(usersObj || {})
+        .filter(([uid]) => String(uid) !== String(meuId))
         .map(([uid, presence]) => {
           const publicProfile = publicProfilesByUid.get(String(uid))
           const merged = publicProfile
@@ -2176,34 +2725,19 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     )
 
     return splitUsuariosOnline(publicPresence, now)
-  }, [usersObj, publicProfilesByUid])
+  }, [availabilityNow, usersObj, publicProfilesByUid, meuId])
 
   const onlineUsers = usuariosOnlineLista
 
-  const onlineUsersFiltrados = useMemo(() => {
-    const t = buscaUsuarioMapa.trim().toLowerCase()
-    if (!t) return usuariosOnlineMapa
-    return usuariosOnlineMapa.filter((u) => {
-      const nome = String(u?.nome || '').toLowerCase()
-      const cidade = String(u?.cidade || '').toLowerCase()
-      return nome.includes(t) || cidade.includes(t)
-    })
-  }, [buscaUsuarioMapa, usuariosOnlineMapa])
-
-
-  const onlineUsersParaPerfil = useMemo(() => {
-    return (onlineUsers || []).filter((u) => {
-      if (!u) return false
-      const prof = u?.profissional || null
-      return !!(u?.nome || prof?.titulo || prof?.descricao)
-    })
-  }, [onlineUsers])
-
   const meuPublicProfile = useMemo(() => {
-    if (!meuId) return null
-    const profile = registeredUsersObj?.[meuId]
-    return profile ? { uid: meuId, id: meuId, ...(profile || {}) } : null
-  }, [registeredUsersObj, meuId])
+    if (!meuId || !ownAvailabilityProfile) return null
+    return { uid: meuId, id: meuId, ...(ownAvailabilityProfile || {}) }
+  }, [ownAvailabilityProfile, meuId])
+
+  const meuAccountState = useMemo(() => resolveLegacyAccountState({
+    uid: meuId,
+    sources: [meuUserProfile, meuPublicProfile],
+  }), [meuId, meuPublicProfile, meuUserProfile])
 
   const meuUserNode = useMemo(() => {
     if (!meuId) return null
@@ -2219,8 +2753,10 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
       local: presenceNode?.local ?? profileNode?.local,
       latitude: presenceNode?.latitude ?? profileNode?.latitude,
       longitude: presenceNode?.longitude ?? profileNode?.longitude,
+      isCorre: meuAccountState.isCorre,
+      isProfissional: meuAccountState.isProfissional,
     }
-  }, [usersObj, meuId, meuUserProfile, meuPublicProfile])
+  }, [usersObj, meuId, meuUserProfile, meuPublicProfile, meuAccountState])
 
   useEffect(() => {
     if (!meuUserNode) return
@@ -2259,7 +2795,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     } catch {}
   }, [meuUserNode])
 
-  const isProfissional = useMemo(() => !!(meuUserNode?.isProfissional || meuPublicProfile?.isProfissional), [meuUserNode, meuPublicProfile])
+  const isProfissional = meuAccountState.isProfissional
 
   const minhasIniciais = useMemo(() => {
     const partes = String(meuNome || 'Corre Aqui').trim().split(/\s+/).filter(Boolean)
@@ -2267,18 +2803,8 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
   }, [meuNome])
 
   const minhasCategoriasProf = useMemo(() => {
-    const arr = meuUserNode?.profCategorias
-    return Array.isArray(arr) ? arr : []
-  }, [meuUserNode])
-
-  const minhasConfiguracoesMapa = useMemo(() => {
-    const mapa = meuUserNode?.settings?.mapa || {}
-    return {
-      mostrarOnline: mapa.mostrarOnline === true,
-      aoVivo: mapa.aoVivo === true,
-      limiteOnline: Math.max(5, Math.min(120, Number(mapa.limiteOnline || 30))),
-    }
-  }, [meuUserNode])
+    return getPublicCategoryIds(meuPublicProfile || {}, meuUserProfile || {})
+  }, [meuPublicProfile, meuUserProfile])
 
   const minhasConfiguracoesUi = useMemo(() => {
     const ui = meuUserNode?.settings?.ui || {}
@@ -2291,16 +2817,27 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
 
   const problemasVisiveisCount = useMemo(() => {
     if (!meuId) return 0
-    return (corres || []).filter((p) => {
+    return (pedidosParticipantes || []).filter((p) => {
       if (!p?.problemaServico) return false
       return p?.criador?.id === meuId || p?.aceite?.id === meuId
     }).length
-  }, [corres, meuId])
+  }, [pedidosParticipantes, meuId])
+
+  const pedidosConhecidos = useMemo(() => {
+    const byId = new Map()
+    ;(corres || []).forEach((pedido) => {
+      if (pedido?.id) byId.set(String(pedido.id), pedido)
+    })
+    ;(pedidosParticipantes || []).forEach((pedido) => {
+      if (pedido?.id) byId.set(String(pedido.id), pedido)
+    })
+    return Array.from(byId.values())
+  }, [corres, pedidosParticipantes])
 
   const clientePedidosCount = useMemo(() => {
     if (!meuId) return 0
-    return (corres || []).filter((p) => String(p?.criador?.id || '') === String(meuId)).length
-  }, [corres, meuId])
+    return pedidosConhecidos.filter((p) => String(p?.criador?.id || '') === String(meuId)).length
+  }, [pedidosConhecidos, meuId])
 
   const getCatObj = useCallback((id) => {
     if (!id) return null
@@ -2310,41 +2847,78 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
   const buscaTerm = useMemo(() => busca.trim().toLowerCase(), [busca])
 
   const corresFiltrados = useMemo(() => {
-    return (corres || [])
-      .filter((p) => {
-        const modo = String(p?.modoPedido || 'geral').toLowerCase()
+    const source = filtro === 'abertos' ? corres : pedidosParticipantes
 
-        if (modo === 'profissional' && !isProfissional) return false
+    return (source || [])
+      .filter((pedido) => !getPedidoListExclusionReason({
+        pedido,
+        filtro,
+        meuId,
+        isProfissional,
+        categoriaFiltro,
+        buscaTerm,
+        now: pedidosFreshnessNow,
+      }))
+      .map((pedido) => filtro === 'abertos' ? { ...pedido, geoCoverage: classifyPublicOrderArea(currentWorkPolicy?.orderArea, publicOrderPosition(pedido)) } : pedido)
+      .sort((a, b) => (ORDER_AREA_PRIORITY[a.geoCoverage] ?? 1) - (ORDER_AREA_PRIORITY[b.geoCoverage] ?? 1)
+        || comparePedidosDisponiveis(a, b, meuUserNode, pedidosFreshnessNow))
+  }, [corres, pedidosParticipantes, filtro, buscaTerm, meuId, categoriaFiltro, isProfissional, meuUserNode, pedidosFreshnessNow, currentWorkPolicy])
 
-        const status = normalizeAtendimentoStatus(p?.status)
-        if (filtro === 'abertos' && status !== ATENDIMENTO_STATUS.ABERTO) return false
-        if (filtro === 'meus' && p?.aceite?.id !== meuId) return false
-        if (filtro === 'finalizados' && status !== ATENDIMENTO_STATUS.FINALIZADO) return false
-        if (status === ATENDIMENTO_STATUS.ABERTO && !getRequestFreshness(p, pedidosFreshnessNow).visibleInPublicList) return false
+  const watchOpenOrders = authReady && meuId && notificationFeed.uid === meuId
+    && modoApp === 'corre' && tab === 'corre' && filtro === 'abertos' && !publicPageCursor && !openPerfil && !loadingPedidos && !erroPedidos
+    && orderPageStatus?.uid === meuId && orderPageStatus.cursor === publicPageCursor
 
-        const cat = p?.categoriaId ?? p?.categoria ?? p?.category ?? null
-        if (categoriaFiltro === 'sem') {
-          if (cat) return false
-        } else if (categoriaFiltro !== 'todas') {
-          if (!categoryMatches(cat, categoriaFiltro)) return false
-        }
+  useEffect(() => {
+    if (!watchOpenOrders) return undefined
+    return () => observeOpenOrders(meuId, null)
+  }, [meuId, observeOpenOrders, watchOpenOrders])
 
-        if (buscaTerm) {
-          const t = buscaTerm
-          const hay =
-            (p.titulo || '').toLowerCase().includes(t) ||
-            (p.descricao || '').toLowerCase().includes(t) ||
-            (p.criador?.nome || '').toLowerCase().includes(t)
-          if (!hay) return false
-        }
-        return true
+  useEffect(() => {
+    if (!watchOpenOrders) return
+    const eligible = currentWorkPolicy && acceptsImmediateWork(meuUserProfile) && canStartWorkNow(currentWorkPolicy.schedule, pedidosFreshnessNow)
+      ? corresFiltrados.filter((pedido) => pedido.geoCoverage === 'inside') : []
+    observeOpenOrders(meuId, corres, new Set(eligible.map((pedido) => pedido.id)))
+  }, [corres, corresFiltrados, currentWorkPolicy, meuId, meuUserProfile, observeOpenOrders, pedidosFreshnessNow, watchOpenOrders])
+
+  useEffect(() => {
+    if (!DEBUG_PUBLIC_REQUESTS || !authReady || !meuId) return
+    const source = filtro === 'abertos' ? corres : pedidosParticipantes
+    const excludedBy = {}
+    ;(source || []).forEach((pedido) => {
+      const reason = getPedidoListExclusionReason({
+        pedido,
+        filtro,
+        meuId,
+        isProfissional,
+        categoriaFiltro,
+        buscaTerm,
+        now: pedidosFreshnessNow,
       })
-      .sort((a, b) => comparePedidosDisponiveis(a, b, meuUserNode, pedidosFreshnessNow))
-  }, [corres, filtro, buscaTerm, meuId, categoriaFiltro, isProfissional, meuUserNode, pedidosFreshnessNow])
+      if (reason) excludedBy[reason] = (excludedBy[reason] || 0) + 1
+    })
+    console.info('[PUBLIC_REQUESTS] fluxo sanitizado', {
+      authStatus: 'authenticated',
+      uidPresent: true,
+      source: filtro === 'abertos' ? 'publicRequests' : 'conversas/{uid} + pedidos/{pedidoId}',
+      receivedCount: (source || []).length,
+      visibleCount: corresFiltrados.length,
+      excludedBy,
+      activeFilters: {
+        status: filtro,
+        category: categoriaFiltro,
+        searchActive: !!buscaTerm,
+      },
+      accountState: {
+        isCorre: meuAccountState.isCorre,
+        isProfissional: meuAccountState.isProfissional,
+        legacyAliases: meuAccountState.legacyAliases,
+      },
+    })
+  }, [authReady, buscaTerm, categoriaFiltro, corres, corresFiltrados.length, filtro, isProfissional, meuAccountState, meuId, pedidosFreshnessNow, pedidosParticipantes])
 
   useEffect(() => {
     setPedidosRenderLimit(PEDIDOS_PAGE_SIZE)
-  }, [filtro, categoriaFiltro, buscaTerm])
+  }, [filtro, categoriaFiltro, buscaTerm, publicPageCursor])
 
   const pedidosAntigosOcultosCount = useMemo(() => {
     if (filtro === 'meus' || filtro === 'finalizados') return 0
@@ -2384,6 +2958,9 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
   const pedidosTotalElegivel = corresFiltrados.length
   const pedidosTotalRenderizado = pedidosRenderizados.length
   const pedidosTemMais = pedidosTotalRenderizado < pedidosTotalElegivel
+  const usandoIndicePrivadoPedidos = filtro === 'meus' || filtro === 'finalizados'
+  const loadingPedidosVisivel = usandoIndicePrivadoPedidos ? loadingPedidosParticipantes : loadingPedidos
+  const erroPedidosVisivel = usandoIndicePrivadoPedidos ? erroPedidosParticipantes : erroPedidos
 
   const categoriaPedidosCount = useMemo(() => {
     const counts = { todas: 0, sem: 0 }
@@ -2391,14 +2968,15 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
       counts[cat.id] = 0
     })
 
-    ;(corres || []).forEach((p) => {
+    const source = filtro === 'abertos' ? corres : pedidosParticipantes
+    ;(source || []).forEach((p) => {
       const modo = String(p?.modoPedido || 'geral').toLowerCase()
       if (modo === 'profissional' && !isProfissional) return
 
       const status = normalizeAtendimentoStatus(p?.status)
       if (filtro === 'abertos' && status !== 'aberto') return
-      if (filtro === 'meus' && p?.aceite?.id !== meuId) return
-      if (filtro === 'finalizados' && status !== ATENDIMENTO_STATUS.FINALIZADO) return
+      if (filtro === 'meus' && (p?.aceite?.id !== meuId || !isPedidoAtivoStatus(status))) return
+      if (filtro === 'finalizados' && (status !== ATENDIMENTO_STATUS.FINALIZADO || !isPedidoParticipant(p, meuId))) return
       if (status === ATENDIMENTO_STATUS.ABERTO && !getRequestFreshness(p, pedidosFreshnessNow).visibleInPublicList) return
 
       if (buscaTerm) {
@@ -2423,18 +3001,31 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     })
 
     return counts
-  }, [corres, filtro, buscaTerm, meuId, isProfissional, pedidosFreshnessNow])
+  }, [corres, pedidosParticipantes, filtro, buscaTerm, meuId, isProfissional, pedidosFreshnessNow])
 
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof router.prefetch !== 'function' || modoApp !== 'corre') return undefined
+    if (!meuId || modoApp !== 'corre' || tab !== 'corre' || isMapOpen
+      || buscaTerm || filtro !== 'abertos' || typeof router.prefetch !== 'function') return undefined
 
-    const pedidosVisiveis = (corresFiltrados || []).slice(0, 12)
+    const pedidosVisiveis = (corresFiltrados || []).slice(0, 3)
     if (!pedidosVisiveis.length) return undefined
 
     const run = () => {
-      pedidosVisiveis.forEach((pedido) => {
-        if (pedido?.id) router.prefetch(`/pedido/${encodeURIComponent(String(pedido.id))}?voltar=${modoApp}`)
-      })
+      const connection = navigator.connection
+      if (document.hidden || !navigator.onLine || connection?.saveData
+        || ['slow-2g', '2g'].includes(connection?.effectiveType)) return
+
+      const prefetched = orderPrefetchesRef.current
+      const now = Date.now()
+      for (const pedido of pedidosVisiveis) {
+        if (!pedido?.id) continue
+        const href = `/pedido/${encodeURIComponent(String(pedido.id))}?voltar=${modoApp}`
+        if ((prefetched.get(href) || 0) > now) continue
+        prefetched.delete(href)
+        prefetched.set(href, now + 2 * 60_000)
+        if (prefetched.size > 12) prefetched.delete(prefetched.keys().next().value)
+        router.prefetch(href)
+      }
     }
 
     if ('requestIdleCallback' in window) {
@@ -2444,94 +3035,21 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
 
     const timer = window.setTimeout(run, 300)
     return () => window.clearTimeout(timer)
-  }, [corresFiltrados, modoApp, router])
+  }, [buscaTerm, corresFiltrados, filtro, isMapOpen, meuId, modoApp, router, tab])
 
   const resumoCorre = useMemo(() => {
-    const lista = Array.isArray(corres) ? corres : []
-    return lista.reduce(
-      (acc, p) => {
-        const status = normalizeAtendimentoStatus(p?.status)
-        if (status === 'aberto') acc.abertos += 1
-        if (p?.aceite?.id === meuId) acc.meus += 1
-        if (status === ATENDIMENTO_STATUS.FINALIZADO) acc.concluidos += 1
-        return acc
-      },
-      { abertos: 0, meus: 0, concluidos: 0 }
-    )
-  }, [corres, meuId])
-
-  const ganhosStatsPorModo = useMemo(() => {
-    const meus = (Array.isArray(corres) ? corres : []).filter((p) => p?.aceite?.id === meuId)
-
-    const buildStats = (modo) => {
-      const modoProf = modo === 'prof'
-      const pedidosModo = meus.filter((p) => {
-        const isProf = String(p?.modoPedido || 'geral').toLowerCase() === 'profissional'
-        return modoProf ? isProf : !isProf
-      })
-      const concluidos = pedidosModo.filter((p) => normalizeAtendimentoStatus(p?.status) === ATENDIMENTO_STATUS.FINALIZADO)
-      const ativos = pedidosModo.filter((p) => isPedidoAtivoStatus(p?.status))
-      const notas = concluidos
-        .map((p) => Number(p?.avaliacao?.nota || p?.avaliacaoNota || 0))
-        .filter((n) => Number.isFinite(n) && n > 0)
-      const ganhosTotal = concluidos.reduce((sum, p) => sum + getValorPedido(p?.valor), 0)
-      const taxaConclusao = pedidosModo.length ? Math.round((concluidos.length / pedidosModo.length) * 100) : 0
-      const notaMedia = notas.length ? notas.reduce((sum, n) => sum + n, 0) / notas.length : 0
-      const ticketMedio = concluidos.length ? ganhosTotal / concluidos.length : 0
-
-      const hoje = new Date()
-      const semana = Array.from({ length: 7 }, (_, idx) => {
-        const d = new Date(hoje)
-        d.setDate(hoje.getDate() - (6 - idx))
-        const key = d.toISOString().slice(0, 10)
-        return {
-          key,
-          label: d.toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', ''),
-          value: 0,
-        }
-      })
-      const byKey = Object.fromEntries(semana.map((d) => [d.key, d]))
-
-      concluidos.forEach((p) => {
-        const ms = getMs(p?.concluidoEm || p?.atualizadoEm || p?.aceitoEm || p?.criadoEm)
-        if (!ms) return
-        const key = new Date(ms).toISOString().slice(0, 10)
-        if (byKey[key]) byKey[key].value += getValorPedido(p?.valor)
-      })
-
-      return {
-        label: modoProf ? 'Profissional' : 'Corre',
-        shortLabel: modoProf ? 'Prof' : 'Corre',
-        total: pedidosModo.length,
-        ativos: ativos.length,
-        concluidos: concluidos.length,
-        ganhosTotal,
-        ganhosSemana: semana.reduce((sum, item) => sum + Number(item.value || 0), 0),
-        taxaConclusao,
-        notaMedia,
-        ticketMedio,
-        semana,
-        recentes: concluidos
-          .sort((a, b) => getMs(b?.concluidoEm || b?.atualizadoEm || b?.criadoEm) - getMs(a?.concluidoEm || a?.atualizadoEm || a?.criadoEm))
-          .slice(0, 6),
-      }
-    }
-
+    const publicos = Array.isArray(corres) ? corres : []
+    const participantes = Array.isArray(pedidosParticipantes) ? pedidosParticipantes : []
     return {
-      corre: buildStats('corre'),
-      prof: buildStats('prof'),
+      abertos: publicos.filter((p) => normalizeAtendimentoStatus(p?.status) === ATENDIMENTO_STATUS.ABERTO).length,
+      meus: participantes.filter((p) => p?.aceite?.id === meuId && isPedidoAtivoStatus(p?.status)).length,
+      concluidos: participantes.filter((p) => (
+        isPedidoParticipant(p, meuId)
+        && normalizeAtendimentoStatus(p?.status) === ATENDIMENTO_STATUS.FINALIZADO
+      )).length,
     }
-  }, [corres, meuId])
+  }, [corres, pedidosParticipantes, meuId])
 
-  const ganhosSelecionados = ganhosStatsPorModo[ganhosModo] || ganhosStatsPorModo.corre
-
-  const ganhosMaxDia = useMemo(() => {
-    return Math.max(...(ganhosSelecionados?.semana || []).map((dia) => Number(dia.value || 0)), 1)
-  }, [ganhosSelecionados])
-
-  const ganhosRecentes = useMemo(() => {
-    return ganhosSelecionados?.recentes || []
-  }, [ganhosSelecionados])
 
   const aceitarCorreRef = useRef(null)
 
@@ -2560,10 +3078,35 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
       return
     }
 
-    if (aceitandoId) return
+    const actionKey = String(p?.id || '')
+    if (aceitandoId || authoritativeAcceptLockRef.current || navigationLockRef.current) return
+    authoritativeAcceptLockRef.current = actionKey
     setAceitandoId(p.id)
+    let navigatingToChat = false
 
     try {
+      const publicSnapshot = await get(ref(database, `publicRequests/${p.id}`))
+      const publicCurrent = publicSnapshot.exists() ? publicSnapshot.val() : null
+      const claimUiCheck = createClaimUiCheck({
+        pedidoId: p.id,
+        cardPresent: corres.some((item) => String(item?.id || '') === String(p.id)),
+        publicExistsNow: publicSnapshot.exists(),
+        publicStatus: publicCurrent?.status,
+      })
+      if (process.env.NODE_ENV !== 'production') {
+        console.info('[CLAIM_UI_CHECK]', JSON.stringify(claimUiCheck))
+      }
+      if (!claimUiCheck.publicExistsNow) {
+        setCorres((current) => removePublicRequestCard(current, p.id))
+        if (String(mapItem?.id || '') === String(p.id)) setMapItem(null)
+        showToast({
+          type: 'info',
+          title: 'Pedido indisponível',
+          message: 'Este pedido não está mais disponível.',
+        })
+        return
+      }
+
       const agora = Date.now()
       const local = await getMyLocation()
       const aceite = {
@@ -2611,59 +3154,12 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
         atualizadoEm: serverTimestamp(),
       }).catch(() => {})
 
-      // ✅ conversa do cliente
-      if (p?.criador?.id) {
-        await update(ref(database, `conversas/${p.criador.id}/${conversaId}`), {
-          pedidoId: p.id,
-          titulo: p.titulo || 'Corre aqui',
-          outroId: meuId,
-          outroNome: meuNome || 'Anônimo',
-          unread: true,
-          status: 'ativa',
-          pedidoStatus: ATENDIMENTO_STATUS.ACEITO,
-          categoriaId: p?.categoriaId || p?.categoria || '',
-          categoriaNome: p?.categoriaNome || p?.categoriaLabel || '',
-          valor: p?.valor || null,
-          tipoNotificacao: 'corre_aceito',
-          lastText: `${meuNome || 'Alguém'} aceitou seu corre.`,
-          lastAt: serverTimestamp(),
-          lastById: meuId,
-          lastByNome: meuNome || 'Anônimo',
-          mensagemPreview: `${meuNome || 'Alguém'} aceitou seu corre.`,
-          updatedAt: serverTimestamp(),
-        })
-
-      }
-
-      // ✅ conversa de quem aceitou
-      await update(ref(database, `conversas/${meuId}/${conversaId}`), {
+      // A rota autenticada cria a mensagem e materializa os dois índices canônicos.
+      await registrarMensagemSistemaConfiavel({
         pedidoId: p.id,
-        titulo: p.titulo || 'Corre aqui',
-        outroId: p?.criador?.id || null,
-        outroNome: p?.criador?.nome || 'Cliente',
-        unread: false,
-        status: 'ativa',
-        pedidoStatus: ATENDIMENTO_STATUS.ACEITO,
-        categoriaId: p?.categoriaId || p?.categoria || '',
-        categoriaNome: p?.categoriaNome || p?.categoriaLabel || '',
-        valor: p?.valor || null,
-        lastText: 'Você aceitou esse corre.',
-        lastAt: serverTimestamp(),
-        lastById: meuId,
-        lastByNome: meuNome || 'Anônimo',
-        mensagemPreview: 'Você aceitou esse corre.',
-        updatedAt: serverTimestamp(),
+        eventType: 'pedido_aceito',
+        contextKind: 'pedido',
       })
-
-      // A mensagem automática é criada somente pela rota autenticada após o aceite real.
-      await registrarMensagemSistemaConfiavel({ pedidoId: p.id, eventType: 'pedido_aceito' })
-
-      // ✅ atalhos de conversa
-      if (p?.criador?.id) {
-        await set(ref(database, `usersChats/${p.criador.id}/${conversaId}`), true)
-      }
-
-      await set(ref(database, `usersChats/${meuId}/${conversaId}`), true)
 
       if (p?.criador?.id) {
         await notifyPublicRequestAccepted({
@@ -2683,7 +3179,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
         target: 'aceitar-pedido',
       })
 
-      router.replace(`/pedido/${encodeURIComponent(String(p.id))}?voltar=corre&aceito=1`)
+      navigatingToChat = navigateOnce(createChatHref(p.id, 'corre'))
       showToast({
         type: 'success',
         title: 'Corre aceito! ✅',
@@ -2693,206 +3189,13 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
       console.error('Erro ao aceitar:', e)
       showToast({ type: 'error', title: 'Falha ao aceitar', message: e?.message || 'Veja o console.' })
     } finally {
-      setAceitandoId(null)
+      if (!navigatingToChat) {
+        if (authoritativeAcceptLockRef.current === actionKey) authoritativeAcceptLockRef.current = ''
+        setAceitandoId(null)
+      }
     }
   }
   aceitarCorreRef.current = aceitarCorre
-
-  async function cancelarAceite(p) {
-    if (cancelandoId) return
-    setCancelandoId(p.id)
-
-    try {
-      if (p?.aceite?.id && p.aceite.id !== meuId) {
-        showToast({ type: 'error', title: 'Ops', message: 'Esse corre foi aceito por outra pessoa.' })
-        return
-      }
-
-      await transitionAtendimento({
-        database,
-        pedidoId: p.id,
-        actorUid: meuId,
-        expectedStatus: normalizeAtendimentoStatus(p.status),
-        nextStatus: ATENDIMENTO_STATUS.CANCELADO,
-        atendimentoPatch: {
-          canceladoEm: Date.now(),
-          canceladoPor: { id: meuId, nome: meuNome || 'Profissional' },
-        },
-        topLevelPatch: {
-          canceladoEm: Date.now(),
-          canceladoPor: { id: meuId, nome: meuNome || 'Profissional' },
-          atualizadoEmServer: serverTimestamp(),
-        },
-      })
-
-      if (mapItem?.id === p.id) setMapItem(null)
-      if (chatPedido?.id === p.id) setChatPedido(null)
-
-      showToast({ type: 'success', title: 'Atendimento cancelado', message: 'O pedido foi encerrado sem voltar para uma etapa anterior.' })
-    } catch (e) {
-      console.error('Erro ao cancelar aceite:', e)
-      showToast({ type: 'error', title: 'Falha ao cancelar', message: e?.message || 'Veja o console.' })
-    } finally {
-      setCancelandoId(null)
-    }
-  }
-
-  async function avancarAtendimento(p, nextStatus) {
-    if (!p?.id || !meuId || atendimentoId) return
-
-    const currentStatus = normalizeAtendimentoStatus(p.status)
-    const isWorker = String(p?.aceite?.id || '') === String(meuId)
-    const isClient = String(p?.criador?.id || '') === String(meuId)
-    if (!isWorker && !(nextStatus === ATENDIMENTO_STATUS.FINALIZADO && isClient)) return
-
-    setAtendimentoId(p.id)
-    try {
-      const agora = Date.now()
-      const conversaId = p?.conversaId || p.id
-      const profissionalNome = p?.aceite?.nome || 'Profissional'
-      const clienteNome = p?.criador?.nome || 'Cliente'
-      const event = nextStatus === ATENDIMENTO_STATUS.EM_ANDAMENTO
-        ? 'atendimento_iniciado'
-        : nextStatus === ATENDIMENTO_STATUS.CHEGOU
-          ? 'atendimento_chegou'
-          : nextStatus === ATENDIMENTO_STATUS.AGUARDANDO_CONFIRMACAO
-            ? 'finalizacao_solicitada'
-            : 'atendimento_finalizado'
-      const text = nextStatus === ATENDIMENTO_STATUS.EM_ANDAMENTO
-        ? '✓ Atendimento iniciado.'
-        : nextStatus === ATENDIMENTO_STATUS.CHEGOU
-          ? `✓ ${profissionalNome} informou que chegou ao local.`
-          : nextStatus === ATENDIMENTO_STATUS.AGUARDANDO_CONFIRMACAO
-            ? `✓ ${profissionalNome} solicitou a finalização do atendimento.`
-            : '✓ Atendimento finalizado com sucesso.'
-      const actorName = isClient ? clienteNome : profissionalNome
-
-      const patch = nextStatus === ATENDIMENTO_STATUS.EM_ANDAMENTO
-        ? { iniciadoEm: agora, iniciadoPor: { id: meuId, nome: actorName } }
-        : nextStatus === ATENDIMENTO_STATUS.CHEGOU
-          ? { chegouEm: agora, chegouPor: { id: meuId, nome: actorName } }
-          : nextStatus === ATENDIMENTO_STATUS.AGUARDANDO_CONFIRMACAO
-            ? { finalizacaoSolicitadaEm: agora, finalizacaoSolicitadaPor: { id: meuId, nome: actorName } }
-            : { finalizadoEm: agora, finalizadoPor: { id: meuId, nome: actorName } }
-
-      await transitionAtendimento({
-        database,
-        pedidoId: p.id,
-        actorUid: meuId,
-        expectedStatus: currentStatus,
-        nextStatus,
-        atendimentoPatch: patch,
-        topLevelPatch: { ...patch, ...(nextStatus === ATENDIMENTO_STATUS.FINALIZADO ? { avaliacaoPendente: true } : {}) },
-      })
-
-      const updates = {}
-      for (const uid of [p?.criador?.id, p?.aceite?.id]) {
-        if (!uid) continue
-        updates[`conversas/${uid}/${conversaId}/pedidoStatus`] = nextStatus
-        updates[`conversas/${uid}/${conversaId}/lastText`] = text
-        updates[`conversas/${uid}/${conversaId}/mensagemPreview`] = text
-        updates[`conversas/${uid}/${conversaId}/lastAt`] = serverTimestamp()
-        updates[`conversas/${uid}/${conversaId}/updatedAt`] = serverTimestamp()
-        updates[`conversas/${uid}/${conversaId}/lastById`] = meuId
-        updates[`conversas/${uid}/${conversaId}/lastByNome`] = actorName
-        updates[`conversas/${uid}/${conversaId}/unread`] = uid !== meuId
-        updates[`conversas/${uid}/${conversaId}/status`] = nextStatus === ATENDIMENTO_STATUS.FINALIZADO ? 'arquivavel' : 'ativa'
-      }
-
-      const destinatario = isWorker ? p?.criador?.id : p?.aceite?.id
-      const notificationId = destinatario
-        ? createEventNotificationId({
-            type: event,
-            sourceId: p.id,
-            toUid: destinatario,
-            state: nextStatus,
-          })
-        : ''
-      const notificationTitle = nextStatus === ATENDIMENTO_STATUS.EM_ANDAMENTO
-        ? 'Atendimento iniciado'
-        : nextStatus === ATENDIMENTO_STATUS.CHEGOU
-          ? 'Seu profissional chegou'
-          : nextStatus === ATENDIMENTO_STATUS.AGUARDANDO_CONFIRMACAO
-            ? 'Confirme a conclusão'
-            : 'Serviço concluído ✅'
-      const notificationMessage = nextStatus === ATENDIMENTO_STATUS.EM_ANDAMENTO
-        ? `${profissionalNome} iniciou o atendimento do seu pedido.`
-        : nextStatus === ATENDIMENTO_STATUS.CHEGOU
-          ? `${profissionalNome} informou que chegou ao local.`
-          : nextStatus === ATENDIMENTO_STATUS.AGUARDANDO_CONFIRMACAO
-            ? `${profissionalNome} solicitou a finalização do atendimento.`
-            : 'O cliente confirmou a conclusão do atendimento.'
-      const notificationAction = nextStatus === ATENDIMENTO_STATUS.FINALIZADO
-        ? { label: 'Ver histórico', screen: 'ver_historico', id: p.id }
-        : { label: 'Abrir atendimento', screen: 'chat', id: conversaId }
-      if (destinatario) {
-        const notification = {
-          id: notificationId,
-          eventId: notificationId,
-          tipo: event,
-          titulo: notificationTitle,
-          mensagem: notificationMessage,
-          pedidoId: p.id,
-          fromUid: meuId,
-          toUid: destinatario,
-          lida: false,
-          read: false,
-          criadoEm: agora,
-          action: notificationAction,
-          autor: { id: meuId, nome: actorName },
-        }
-        updates[`notifications/${destinatario}/${notificationId}`] = notification
-        updates[`notificacoes/${destinatario}/${notificationId}`] = notification
-      }
-
-      await update(ref(database), updates)
-      await registrarMensagemSistemaConfiavel({ pedidoId: p.id, eventType: event })
-      if (destinatario) {
-        enviarPushParaUsuario(destinatario, {
-          type: event,
-          pedidoId: p.id,
-          conversaId,
-          titulo: notificationTitle,
-          mensagem: notificationMessage,
-          prioridade: 'alta',
-          action: notificationAction,
-          notificationId,
-          eventId: notificationId,
-        })
-      }
-      if (nextStatus === ATENDIMENTO_STATUS.EM_ANDAMENTO) {
-        showCorreAquiTipOnce(CONTEXTUAL_TIP_IDS.atendimentoIniciado, {
-          id: CONTEXTUAL_TIP_IDS.atendimentoIniciado,
-          target: 'progresso',
-        })
-      } else if (nextStatus === ATENDIMENTO_STATUS.CHEGOU) {
-        showCorreAquiTipOnce(CONTEXTUAL_TIP_IDS.cheguei, {
-          id: CONTEXTUAL_TIP_IDS.cheguei,
-          target: 'progresso',
-        })
-      } else if (nextStatus === ATENDIMENTO_STATUS.AGUARDANDO_CONFIRMACAO) {
-        showCorreAquiTipOnce(CONTEXTUAL_TIP_IDS.solicitarConclusao, {
-          id: CONTEXTUAL_TIP_IDS.solicitarConclusao,
-          target: 'confirmacao-final',
-        })
-      } else if (nextStatus === ATENDIMENTO_STATUS.FINALIZADO) {
-        showCorreAquiTipOnce(CONTEXTUAL_TIP_IDS.conclusaoConfirmada, {
-          id: CONTEXTUAL_TIP_IDS.conclusaoConfirmada,
-          evaluationActive: true,
-        })
-      }
-      showToast({ type: 'success', title: 'Atendimento atualizado', message: text })
-    } catch (error) {
-      console.error('Erro ao avançar atendimento:', error)
-      showToast({ type: 'error', title: 'Falha no atendimento', message: error?.message || 'Tente novamente.' })
-    } finally {
-      setAtendimentoId(null)
-    }
-  }
-
-  function abrirConclusao(p) {
-    setConclusaoPedido(p)
-  }
 
   function abrirAvaliacao(p) {
     setAvaliacaoPedido(p)
@@ -2904,141 +3207,6 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     setProblemaPedido(p)
     setProblemaTipo('servico_nao_resolvido')
     setProblemaDescricao('')
-  }
-
-  async function marcarConcluído(p) {
-    if (serviçondoId) return
-    setServiçondoId(p.id)
-
-    try {
-      const criadorId = p?.criador?.id
-      const aceitadorId = p?.aceite?.id
-      // ✅ Regra correta: somente o CLIENTE/CRIADOR confirma que o serviço foi feito.
-      // Corre/profissional não pode marcar concluido sozinho.
-      const pode = meuId && meuId === criadorId
-
-      if (!pode) {
-        showToast({
-          type: 'error',
-          title: 'Sem permissão',
-          message: 'Somente o cliente que criou o pedido pode confirmar que o serviço foi feito.',
-        })
-        return
-      }
-
-        if (normalizeAtendimentoStatus(p.status) !== ATENDIMENTO_STATUS.AGUARDANDO_CONFIRMACAO) {
-          showToast({
-            type: 'info',
-            title: 'Ainda não',
-            message: 'A confirmação só fica disponível quando o profissional solicitar a finalização.',
-        })
-        return
-      }
-
-      const concluidoAgora = Date.now()
-      const conversaId = p?.conversaId || p.id
-      const completionEventId = aceitadorId
-        ? createEventNotificationId({
-            type: 'atendimento_finalizado',
-            sourceId: p.id,
-            toUid: aceitadorId,
-            state: ATENDIMENTO_STATUS.FINALIZADO,
-          })
-        : ''
-
-      await transitionAtendimento({
-        database,
-        pedidoId: p.id,
-        actorUid: meuId,
-        expectedStatus: ATENDIMENTO_STATUS.AGUARDANDO_CONFIRMACAO,
-        nextStatus: ATENDIMENTO_STATUS.FINALIZADO,
-        atendimentoPatch: {
-          finalizadoEm: concluidoAgora,
-          finalizadoPor: { id: meuId, nome: meuNome || 'Cliente' },
-        },
-        topLevelPatch: {
-          finalizadoEm: concluidoAgora,
-          finalizadoPor: { id: meuId, nome: meuNome || 'Cliente' },
-          avaliacaoPendente: true,
-          atualizadoEmServer: serverTimestamp(),
-        },
-      })
-
-      await update(ref(database, `pedidos/${p.id}`), {
-        concluidoEm: concluidoAgora,
-        concluidoPor: { id: meuId, nome: meuNome || 'Anônimo' },
-        avaliacaoPendente: true,
-        atualizadoEm: concluidoAgora,
-        atualizadoEmServer: serverTimestamp(),
-      })
-
-      if (aceitadorId && aceitadorId !== meuId) {
-        const notification = {
-          id: completionEventId,
-          eventId: completionEventId,
-          tipo: 'servico_concluido',
-          pedidoId: p.id,
-          conversaId,
-          titulo: 'Serviço concluído ✅',
-          mensagem: 'O cliente confirmou a conclusão do atendimento.',
-          prioridade: 'media',
-          lida: false,
-          read: false,
-          criadoEm: concluidoAgora,
-          fromUid: meuId,
-          toUid: aceitadorId,
-          action: { label: 'Ver histórico', screen: 'ver_historico', id: p.id },
-          autor: { id: meuId, nome: meuNome || 'Cliente' },
-        }
-        await Promise.allSettled([
-          set(ref(database, `notifications/${aceitadorId}/${completionEventId}`), notification),
-          set(ref(database, `notificacoes/${aceitadorId}/${completionEventId}`), notification),
-        ]).then((results) => {
-          const notifyError = results.find((result) => result.status === 'rejected')
-          if (!notifyError) return
-          if (process.env.NODE_ENV !== 'production') {
-            console.warn('Serviço concluído, mas a notificação não foi enviada:', notifyError)
-          }
-        })
-
-        enviarPushParaUsuario(aceitadorId, {
-          type: 'atendimento_finalizado',
-          pedidoId: p.id,
-          conversaId,
-          titulo: 'Serviço concluído ✅',
-          mensagem: 'O cliente confirmou a conclusão do atendimento.',
-          prioridade: 'media',
-          action: { label: 'Ver histórico', screen: 'ver_historico', id: p.id },
-          notificationId: completionEventId,
-          eventId: completionEventId,
-        })
-      }
-
-      await registrarMensagemSistemaConfiavel({ pedidoId: p.id, eventType: 'atendimento_finalizado' })
-
-      if (meuId && aceitadorId && aceitadorId === meuId && p?.criador?.id !== meuId) {
-        await contabilizarAtendimentoFinalizado({ database, pedido: p, uid: meuId })
-      }
-
-      showToast({
-        type: 'success',
-        title: 'Fechado!',
-        message: 'Serviço concluído. Agora avalie como foi a experiência.',
-      })
-
-      showCorreAquiTipOnce(CONTEXTUAL_TIP_IDS.conclusaoConfirmada, {
-        id: CONTEXTUAL_TIP_IDS.conclusaoConfirmada,
-        evaluationActive: true,
-      })
-
-      setConclusaoPedido(null)
-      abrirAvaliacao({ ...p, status: ATENDIMENTO_STATUS.FINALIZADO, finalizadoEm: concluidoAgora })
-    } catch (e) {
-      console.error('Erro ao marcar concluido:', e)
-      showToast({ type: 'error', title: 'Falha', message: e?.message || 'Veja o console.' })
-    } finally {
-      setServiçondoId(null)
-    }
   }
 
   async function salvarAvaliacaoServico() {
@@ -3068,7 +3236,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
 
     try {
       setSalvandoAvaliacao(true)
-      const payload = await saveCanonicalServiceRating({
+      await saveCanonicalServiceRating({
         database,
         pedido: p,
         clienteId: meuId,
@@ -3076,8 +3244,6 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
         nota: avaliacaoNota,
         comentario: avaliacaoComentario,
       })
-      const agora = payload.criadoEm
-
       if (avaliadoId && avaliadoId !== meuId) {
         const notificationId = createEventNotificationId({
           type: 'avaliacao_recebida',
@@ -3085,35 +3251,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
           toUid: avaliadoId,
           state: 'recebida',
         })
-        const notification = {
-          id: notificationId,
-          eventId: notificationId,
-          tipo: 'avaliacao_recebida',
-          pedidoId: p.id,
-          conversaId: p?.conversaId || p.id,
-          titulo: 'Você recebeu uma avaliação ⭐',
-          mensagem: 'Veja como foi seu atendimento.',
-          prioridade: 'media',
-          lida: false,
-          read: false,
-          criadoEm: agora,
-          fromUid: meuId,
-          toUid: avaliadoId,
-          action: { label: 'Ver avaliações', screen: 'avaliacoes', id: p.id },
-          autor: { id: meuId, nome: meuNome || 'Cliente' },
-        }
-        await Promise.allSettled([
-          set(ref(database, `notifications/${avaliadoId}/${notificationId}`), notification),
-          set(ref(database, `notificacoes/${avaliadoId}/${notificationId}`), notification),
-        ]).then((results) => {
-          const notifyError = results.find((result) => result.status === 'rejected')
-          if (!notifyError) return
-          if (process.env.NODE_ENV !== 'production') {
-            console.warn('Avaliação salva, mas a notificação não foi enviada:', notifyError)
-          }
-        })
-
-        enviarPushParaUsuario(avaliadoId, {
+        await enviarPushParaUsuario(avaliadoId, {
           type: 'avaliacao_recebida',
           pedidoId: p.id,
           conversaId: p?.conversaId || p.id,
@@ -3298,11 +3436,8 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
       if (!ok) return
 
       await deletePublicRequest(p.id)
-      await remove(ref(database, `pedidos/${p.id}`))
 
       if (mapItem?.id === p.id) setMapItem(null)
-      if (chatPedido?.id === p.id) setChatPedido(null)
-
       showToast({ type: 'success', title: 'Excluído', message: 'Pedido removido.' })
     } catch (e) {
       console.error('Erro ao excluir:', e)
@@ -3370,6 +3505,19 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
 
   const abrirPedidoFocado = (pedido) => {
     if (!pedido?.id) return
+    const statusAtual = normalizeServiceAttendanceStatus({
+      status: pedido?.status,
+      kind: pedido?.privateRequest ? 'privateRequest' : 'pedido',
+      type: pedido?.tipo,
+      record: pedido,
+    })
+    const participante = !!meuId && [pedido?.criador?.id, pedido?.aceite?.id].some((id) => String(id || '') === String(meuId))
+    if (statusAtual !== ATENDIMENTO_STATUS.ABERTO && participante) {
+      const origin = getChatOriginFromContext({ mode: modoApp, tab, fallback: modoApp })
+      saveListState(true)
+      navigateOnce(createChatHref(pedido.id, origin))
+      return
+    }
     setFiltro('todos')
     setCardAbertoId(pedido.id)
     if (modoApp === 'cliente') {
@@ -3380,25 +3528,45 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
   }
 
   const abrirFichaPedido = useCallback((pedido) => {
-    if (!pedido?.id) return
-    const href = `/pedido/${encodeURIComponent(String(pedido.id))}?voltar=${modoApp}`
+    if (!pedido?.id || navigationLockRef.current) return
+    const origin = getChatOriginFromContext({ mode: modoApp, tab, fallback: modoApp })
+    const statusAtual = normalizeServiceAttendanceStatus({
+      status: pedido?.status,
+      kind: pedido?.privateRequest ? 'privateRequest' : 'pedido',
+      type: pedido?.tipo,
+      record: pedido,
+    })
+    const participante = !!meuId && [pedido?.criador?.id, pedido?.aceite?.id].some((id) => String(id || '') === String(meuId))
+    if (statusAtual !== ATENDIMENTO_STATUS.ABERTO && participante) {
+      saveListState(false)
+      navigateOnce(createChatHref(pedido.id, origin))
+      return
+    }
+    const href = `/pedido/${encodeURIComponent(String(pedido.id))}?voltar=${origin}`
     if (DEBUG_NAV_PERF) console.time('open-card')
-    saveListState(false)
+    saveListState(true)
     setAbrindoPedidoId(pedido.id)
-    router.prefetch?.(href)
-    router.push(href)
+    navigateOnce(href)
     if (DEBUG_NAV_PERF) {
       window.requestAnimationFrame(() => console.timeEnd('open-card'))
     }
-  }, [modoApp, router, saveListState])
+  }, [meuId, modoApp, navigateOnce, saveListState, tab])
 
   const abrirChatFocado = useCallback((pedido) => {
-    if (!pedido?.id) return
-    saveListState(false)
+    if (!pedido?.id || navigationLockRef.current) return false
+    const origin = getChatOriginFromContext({ mode: modoApp, tab, fallback: modoApp })
+    const href = createChatHref(pedido.id, origin)
+    saveListState(true)
     setClientePainelBaixo('')
-    setChatPedido(null)
-    router.push(`/chat/${encodeURIComponent(String(pedido.id))}?voltar=${modoApp}`)
-  }, [modoApp, router, saveListState])
+    return navigateOnce(href)
+  }, [modoApp, navigateOnce, saveListState, tab])
+
+  const preloadChatFocado = useCallback((pedido) => {
+    const pedidoId = String(pedido?.id || pedido?.pedidoId || pedido?.privateRequestId || '').trim()
+    if (!pedidoId) return ''
+    const origin = getChatOriginFromContext({ mode: modoApp, tab, fallback: modoApp })
+    return prefetchChatRoute(router, chatPrefetchesRef.current, pedidoId, origin)
+  }, [modoApp, router, tab])
 
   const abrirBoostPedido = useCallback((pedido) => {
     if (!COMMERCIAL_HIGHLIGHTS_UI_ENABLED) return
@@ -3456,40 +3624,45 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     }
   }, [boostPedidoModal])
 
-  const abrirAcaoNotificacao = useCallback((screen, notificacao = {}) => {
-    const action = notificacao?.action || {}
-    const destino = String(screen || action?.screen || '').toLowerCase()
-    const id = action?.id || notificacao?.privateRequestId || notificacao?.pedidoId || notificacao?.conversaId || notificacao?.servicoId
+  const abrirAcaoNotificacao = useCallback(({ screen, id }, notificacao = {}) => {
+    setCorreNoticesOpen(false)
+    setClientePainelBaixo((previous) => previous === 'conversas' || previous === 'notificacoes' ? '' : previous)
 
-    if ((destino === 'abrir_pedido' || destino === 'pedido' || destino === 'pedidodetails' || destino === 'pedido_details') && id) {
-      setChatPedido(null)
-      router.push(`/pedido/${encodeURIComponent(String(id))}?voltar=${modoApp}`)
+    if (screen === 'pedido' && id) {
+      const origin = getChatOriginFromContext({ mode: modoApp, tab, fallback: modoApp })
+      saveListState(true)
+      navigateOnce(`/pedido/${encodeURIComponent(String(id))}?voltar=${origin}`)
       return
     }
 
-    if (destino === 'chat' && id) {
+    if (screen === 'chat' && id) {
       abrirChatFocado({ id, titulo: notificacao?.titulo || 'Conversa do pedido' })
       return
     }
 
-    if (destino === 'agenda' || destino === 'privaterequestdetails') {
+    if (screen === 'agenda' || screen === 'privateRequestDetails') {
       const href = id
         ? `/corre/agenda?requestId=${encodeURIComponent(String(id))}`
         : '/corre/agenda'
-      router.replace(href)
+      saveListState(true)
+      navigateOnce(href)
       return
     }
 
-    if (destino === 'myorders') {
+    if (screen === 'myorders') {
+      if (id) {
+        const origin = getChatOriginFromContext({ mode: modoApp, tab, fallback: modoApp })
+        saveListState(true)
+        navigateOnce(createChatHref(id, origin, { detalhes: true }))
+        return
+      }
       setModoApp('cliente')
-      setChatPedido(null)
       setClientePainelBaixo('meusPedidos')
       return
     }
 
-    if (destino === 'professionalreviews') {
+    if (screen === 'professionalReviews') {
       setModoApp('corre')
-      setChatPedido(null)
       setClientePainelBaixo('')
       setTab('corre')
       setPerfilInitialTab('profissional')
@@ -3499,9 +3672,16 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
       return
     }
 
-    if (destino === 'portfolio') {
+    if (screen === 'subscriptions') {
+      setPerfilInitialTab('assinaturas')
+      setPerfilInitialProfSection('')
+      setOpenProfileMenu(false)
+      setOpenPerfil(true)
+      return
+    }
+
+    if (screen === 'portfolio') {
       setModoApp('cliente')
-      setChatPedido(null)
       setClientePainelBaixo('')
       showToast({
         type: 'info',
@@ -3509,18 +3689,27 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
         message: 'Abra um perfil ou servico do portfolio para tentar novamente.',
       })
     }
-  }, [abrirChatFocado, modoApp, router, showToast])
+  }, [abrirChatFocado, modoApp, navigateOnce, saveListState, showToast, tab])
 
-  const abrirPerfilCliente = useCallback((u) => {
+  const fecharFichaPublica = useCallback((returnToDirectory = false) => {
+    setUsuarioSelecionado(null)
+    finishDirectoryProfile(returnToDirectory)
+  }, [finishDirectoryProfile])
+
+  const abrirPerfilCliente = useCallback((u, location = null, { directoryReturn, loadedPublicProfile = false } = {}) => {
     if (!u) {
       setOpenProfileMenu(true)
       return
     }
 
+    finishDirectoryProfile()
+    const viewer = auth.currentUser
+    if (directoryReturn) directoryReturnRef.current = { ...directoryReturn, viewer }
     setUsuarioSelecionado(u)
 
     const uidPerfil = u?.uid || u?.id || u?.profissionalId
-    if (uidPerfil) {
+    setDirectoryLocation(location ? { owner: meuId, professional: uidPerfil, value: location } : null)
+    if (uidPerfil && !loadedPublicProfile) {
       get(ref(database, `publicProfiles/${uidPerfil}`))
         .then((snap) => {
           const full = snap.val()
@@ -3528,9 +3717,18 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
 
           setUsuarioSelecionado((current) => {
             const currentUid = current?.uid || current?.id || current?.profissionalId
-            if (currentUid && currentUid !== uidPerfil) return current
+            if (auth.currentUser !== viewer || viewer?.uid !== meuId || !currentUid || currentUid !== uidPerfil) return current
 
             const profile = full.profile || {}
+            const catalogMetadata = publicPortfolioMetaObj?.[uidPerfil]
+            const catalogResolved = catalogMetadata?.resolved === true || u?.portfolioCatalogResolved === true
+            const portfolioSchemaVersion = Number(
+              catalogMetadata?.portfolioSchemaVersion
+              || u?.portfolioSchemaVersion
+              || full?.portfolioSchemaVersion
+              || profile?.portfolioSchemaVersion
+              || 0
+            )
             return {
               ...u,
               ...full,
@@ -3542,31 +3740,43 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
               local: u?.local ?? full?.local,
               latitude: u?.latitude ?? full?.latitude,
               longitude: u?.longitude ?? full?.longitude,
-              portfolio: full?.portfolio || profile?.portfolio || u?.portfolio,
-              profPortfolio: full?.profPortfolio || profile?.profPortfolio || u?.profPortfolio,
+              portfolio: catalogResolved
+                ? (publicPortfolioObj?.[uidPerfil] || u?.portfolio || [])
+                : portfolioSchemaVersion === 2
+                  ? []
+                  : (full?.portfolio || profile?.portfolio || u?.portfolio),
+              profPortfolio: portfolioSchemaVersion === 2
+                ? []
+                : (full?.profPortfolio || profile?.profPortfolio || u?.profPortfolio),
+              portfolioCatalogResolved: catalogResolved,
+              portfolioSchemaVersion,
+              portfolioSource: catalogMetadata?.source || u?.portfolioSource || (portfolioSchemaVersion === 2 ? 'canonical' : 'legacy'),
             }
           })
         })
         .catch((error) => {
-          console.warn('[PERFIL] erro lendo publicProfiles/{uid} para ficha publica', error)
+          console.warn('[PERFIL] erro lendo ficha pública', { code: error?.code || 'unknown' })
         })
     }
+  }, [finishDirectoryProfile, meuId, publicPortfolioMetaObj, publicPortfolioObj])
 
-    showToast({
-      type: 'info',
-      title: u?.nome || u?.profile?.nome || 'Perfil',
-      message:
-        u?.profResumo ||
-        u?.correResumo ||
-        u?.profissional?.descricao ||
-        u?.profile?.descricao ||
-        'Ficha selecionada.',
-    })
+  const confirmarAcessoContratacaoDireta = useCallback(async () => {
+    try {
+      return await ensureClientDirectRequestAccess()
+    } catch (error) {
+      showToast({
+        type: 'error',
+        title: 'Não foi possível verificar sua assinatura',
+        message: error?.message || 'Confira sua conexão e tente novamente.',
+      })
+      return false
+    }
   }, [showToast])
 
   const criarPedidoDiretoPortfolio = useCallback(async (u, servico = null) => {
+    const viewer = auth.currentUser
     const profissionalId = u?.uid || u?.id || u?.profissionalId
-    if (!meuId) {
+    if (!meuId || viewer?.uid !== meuId) {
       showToast({ type: 'error', title: 'Entre para solicitar', message: 'Faça login para chamar este perfil.' })
       return
     }
@@ -3579,50 +3789,40 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
       return
     }
 
-    try {
-      const request = await createPrivateRequest({
-        database,
-        cliente: {
-          uid: meuId,
-          nome: meuNome,
-          fotoURL,
-          avatarEmoji,
-        },
-        profissional: {
-          ...u,
-          uid: profissionalId,
-          id: profissionalId,
-        },
-        servico: servico || {
-          id: profissionalId,
-          titulo: u?.profTitulo || u?.correTitulo || u?.nome || 'Serviço solicitado',
-          descricao: u?.profResumo || u?.correResumo || '',
-          valor: u?.profPrecoBase || '',
-        },
-        tipo: 'pedido_direto',
-      })
-
-      setUsuarioSelecionado(null)
-      setClientePainelBaixo('meusPedidos')
+    const contractableService = resolveContractableService(u, servico)
+    if (!contractableService) {
       showToast({
-        type: 'success',
-        title: 'Pedido enviado',
-        message: `${request.profissionalNome} recebeu sua solicitação.`,
+        type: 'info',
+        title: 'Serviço indisponível',
+        message: 'Este perfil ainda não possui um serviço ativo para contratação.',
       })
-    } catch (error) {
-      console.error('[PRIVATE_REQUEST] erro ao criar pedido direto', error)
-      showToast({
-        type: 'error',
-        title: 'Não foi possível enviar',
-        message: error?.message || 'Tente novamente em alguns segundos.',
-      })
+      return
     }
-  }, [avatarEmoji, fotoURL, meuId, meuNome, showToast])
-
-  const abrirAgendaCliente = useCallback((u, servico = null) => {
-    setAgendaClienteService(servico || null)
+    if (!await confirmarAcessoContratacaoDireta() || auth.currentUser !== viewer) return
+    fecharFichaPublica()
+    setAgendaClienteType('pedido_direto')
     setAgendaClienteUser(u)
-  }, [])
+    setAgendaClienteService(contractableService)
+  }, [confirmarAcessoContratacaoDireta, fecharFichaPublica, meuId, showToast])
+
+  const abrirAgendaCliente = useCallback(async (u, servico = null) => {
+    const viewer = auth.currentUser
+    if (!meuId || viewer?.uid !== meuId) return false
+    const contractableService = resolveContractableService(u, servico)
+    if (!contractableService) {
+      showToast({
+        type: 'info',
+        title: 'Agenda indisponível',
+        message: 'Este perfil ainda não possui um serviço ativo para agendamento.',
+      })
+      return false
+    }
+    if (!await confirmarAcessoContratacaoDireta() || auth.currentUser !== viewer) return false
+    setAgendaClienteService(contractableService)
+    setAgendaClienteType('agendamento')
+    setAgendaClienteUser(u)
+    return true
+  }, [confirmarAcessoContratacaoDireta, meuId, showToast])
 
   const glassCard = 'bg-white/10  border border-white/10 shadow-xl shadow-black/30'
 
@@ -3631,9 +3831,6 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
 
   const btnPrimary =
     'flex min-h-[38px] items-center justify-center rounded-[18px] bg-[#ffd91a] px-2.5 py-2 text-xs font-black text-blue-950 shadow-[0_12px_26px_rgba(250,204,21,0.30)] transition hover:bg-yellow-300 md:min-h-[38px] md:px-4 md:text-sm'
-
-  const btnDanger =
-    'flex min-h-[38px] items-center justify-center rounded-[16px] bg-red-600 px-2.5 py-2 text-xs font-black text-white shadow-md shadow-red-500/20 transition hover:bg-red-700 md:min-h-[38px] md:px-4 md:text-sm'
 
   const btnDark =
     'flex min-h-[38px] items-center justify-center rounded-[18px] border border-blue-950 bg-[#071535] px-2.5 py-2 text-xs font-black text-white shadow-[0_10px_22px_rgba(7,21,53,0.22)] transition hover:bg-blue-950 md:min-h-[38px] md:px-4 md:text-sm'
@@ -3654,13 +3851,14 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
   const abrirPerfilDrawer = useCallback((initialTab = 'config', initialProfSection = '', options = {}) => {
     setPerfilInitialTab(initialTab && initialTab !== 'perfil' ? initialTab : 'config')
     setPerfilInitialProfSection(initialProfSection || '')
+    profileReturnMenuRef.current = options.returnToMenu === true
     setOpenProfileMenu(false)
     setOpenPerfil(true)
     if (options?.silentContextualTip !== true && initialTab === 'profissional') {
       if (initialProfSection === 'portfolio') {
         showCorreAquiTipOnce(CONTEXTUAL_TIP_IDS.portfolioAberto, {
           id: CONTEXTUAL_TIP_IDS.portfolioAberto,
-          target: 'portfolio',
+          target: '[data-account-page="profissional"] [data-tutorial="portfolio"]',
         })
       } else if (initialProfSection === 'perfilProfissional') {
         showCorreAquiTipOnce(CONTEXTUAL_TIP_IDS.reputacaoAberta, {
@@ -3671,19 +3869,9 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     }
   }, [])
 
-  const abrirRecursoEmBreve = useCallback((title) => {
-    setOpenProfileMenu(false)
-    showToast({
-      type: 'info',
-      title,
-      message: 'Essa área entra na próxima rodada de ajustes.',
-    })
-  }, [showToast])
-
   const abrirPainelCliente = useCallback((painel) => {
     setOpenProfileMenu(false)
     setModoApp('cliente')
-    setChatPedido(null)
     setClientePainelBaixo(painel)
   }, [])
 
@@ -3692,7 +3880,6 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     setModoApp('corre')
     setTab(nextTab)
     setClientePainelBaixo('')
-    setChatPedido(null)
   }, [])
 
   useEffect(() => {
@@ -3704,12 +3891,11 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
       setOpenIA(false)
       setOpenMapaAoVivo(false)
       setMapItem(null)
-      setUsuarioSelecionado(null)
+      fecharFichaPublica()
       setAgendaClienteUser(null)
       setAgendaClienteService(null)
       setOpenProfissionaisLateral(false)
       setOpenCorresLateral(false)
-      setChatPedido(null)
     }
 
     const showClientBase = () => {
@@ -3777,7 +3963,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
 
     window.addEventListener(TUTORIAL_EVENTS.action, onTutorialAction)
     return () => window.removeEventListener(TUTORIAL_EVENTS.action, onTutorialAction)
-  }, [abrirPerfilDrawer])
+  }, [abrirPerfilDrawer, fecharFichaPublica])
 
   const onBottomTab = (id) => {
     if (id === 'inicio') {
@@ -3802,9 +3988,9 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
       setCorreDisponivel(next)
       setUserOnlinePreference(next)
 
-        if (meuId) {
+        if (meuId && auth.currentUser?.uid === meuId) {
           const agoraPresence = Date.now()
-          update(ref(database, `presence/${meuId}`), {
+          updateOwnPresence(database, meuId, {
             modoAtual: modoApp,
             online: next,
             disponivel: next,
@@ -3836,20 +4022,24 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     }
     if (id === 'aovivo') {
       setOpenMapaAoVivo(true)
-      showToast({
-        type: 'info',
-        title: 'Mapa ao vivo',
-        message: 'Mostrando pessoas online em tempo real.',
-      })
       return
     }
-    if (['inbox', 'agenda', 'seguranca', 'ganhos'].includes(id)) {
+    if (id === 'inbox') {
+      setCorreCommunicationTab('conversations')
+      setTab('inbox')
+      return
+    }
+    if (['agenda', 'seguranca', 'ganhos'].includes(id)) {
       setTab(id)
       return
     }
     setTab(id)
   }
 
+  const publicProfileUid = usuarioSelecionado?.uid || usuarioSelecionado?.id || usuarioSelecionado?.profissionalId || ''
+  const mapViewerUid = auth.currentUser?.uid === meuId ? meuId : ''
+  const mapItemLocations = orderMapLocations(mapItem, mapViewerUid, mapItem?.publicDiscovery !== true)
+  const profileFromFavorites = openPerfil && perfilInitialTab === 'favoritos'
   const profileFabCount = Number(problemasVisiveisCount || 0)
   const showGlobalProfileFab =
     !openIA &&
@@ -3864,6 +4054,27 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
     : modoApp === 'corre'
       ? 176
       : 112
+
+  const fecharComunicacao = () => {
+    if (modoApp === 'cliente') setClientePainelBaixo('')
+    else setCorreNoticesOpen(false)
+  }
+  const renderCommunicationCenter = (props) => (
+    <CorreCommunicationCenter
+      key={'communication:' + meuId}
+      meuId={meuId}
+      conversationCount={unreadInbox}
+      conversations={<ListaConversas meuId={meuId}
+        onPreloadChat={(pedidoId) => preloadChatFocado({ id: pedidoId })}
+        onAbrirChat={(pedidoId) => {
+          fecharComunicacao()
+          abrirChatFocado(pedidosConhecidos.find((pedido) => pedido.id === pedidoId) || { id: pedidoId })
+        }}
+      />}
+      notices={<CentralNotificacoes meuId={meuId} onNavigate={abrirAcaoNotificacao} />}
+      {...props}
+    />
+  )
 
   return (
     <div className={`relative min-h-[100dvh] overflow-x-hidden text-slate-900 corre-aqui-no-select ${modoApp === 'corre' ? 'bg-[#eef7fc]' : 'bg-white md:bg-[#050b12]'}`}>
@@ -3919,6 +4130,8 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
           'relative z-10 mx-auto w-full max-w-[1280px] px-2.5 pt-0 sm:px-5 md:px-4 md:py-5 lg:px-6',
           modoApp === 'corre' && tab === 'agenda'
             ? 'flex h-[100dvh] flex-col overflow-hidden pb-0 md:block md:h-auto md:overflow-visible md:pb-32'
+            : modoApp === 'corre' && tab === 'inbox'
+              ? 'pb-[var(--bottom-bar-safe-space)] md:pb-32'
             : 'pb-24 md:pb-32',
         ].join(' ')}
       >
@@ -3926,7 +4139,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
         {modoApp === 'corre' && (
           <>
             <div className="relative -mx-2.5 mb-0 shrink-0 overflow-hidden bg-[#e8f5fc] text-slate-950 shadow-[0_22px_70px_rgba(37,99,235,0.14)] backdrop-blur-xl md:mx-0 md:rounded-[34px]">
-              <div className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-[0.78]" style={{ backgroundImage: "url('/cliente-home-map-bg-v3.png')" }} />
+              <div className="corre-map-backdrop pointer-events-none absolute inset-0 bg-cover bg-center opacity-[0.78]" />
               <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(218,241,251,.54),rgba(255,255,255,.78)_68%,rgba(239,249,253,.92))]" />
               <div className="pointer-events-none absolute -left-24 -top-24 h-72 w-72 rounded-full bg-sky-300/25 blur-2xl md:h-96 md:w-96" />
               <div className="pointer-events-none absolute -right-16 top-0 h-80 w-60 rotate-12 rounded-[70px] bg-white/35 blur-xl md:-right-6 md:h-[30rem] md:w-80" />
@@ -4002,23 +4215,21 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
                     <button
                       type="button"
                       onClick={() => setOpenMapaAoVivo(true)}
-                      title="Mapa ao vivo"
+                      title="Pedidos no mapa"
                       className="grid h-9 w-9 place-items-center rounded-[14px] bg-white/90 text-sm shadow-[0_12px_26px_rgba(15,23,42,0.14)] transition hover:scale-[1.03] min-[390px]:h-10 min-[390px]:w-10 min-[390px]:rounded-[16px] min-[390px]:text-base md:h-14 md:w-14 md:rounded-[22px] md:text-lg"
                     >
                       🗺️
                     </button>
                     <button
                       type="button"
-                      onClick={() => setTab('inbox')}
-                      title="Notificações e conversas"
+                      data-notification-bell
+                      onClick={abrirNotificacoesCorre}
+                      title="Notificações"
+                      aria-label="Notificações"
                       className="relative grid h-9 w-9 place-items-center rounded-[14px] bg-white/90 text-sm shadow-[0_12px_26px_rgba(15,23,42,0.14)] transition hover:scale-[1.03] min-[390px]:h-10 min-[390px]:w-10 min-[390px]:rounded-[16px] min-[390px]:text-base md:h-14 md:w-14 md:rounded-[22px] md:text-lg"
                     >
-                      🔔
-                      {unreadInbox > 0 ? (
-                        <span className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-rose-500 px-1 text-[10px] font-black text-white ring-2 ring-white">
-                          {unreadInbox > 9 ? '9+' : unreadInbox}
-                        </span>
-                      ) : null}
+                      <AccountIcon name="bell" />
+                      <NotificationBadge count={notificacoesNaoLidas} floating />
                     </button>
                   </div>
                 </div>
@@ -4051,7 +4262,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
                       </div>
                       <div className="mt-3 grid grid-cols-3 gap-2">
                         {[
-                          ['Faturamento', formatMoneyBR(profissionalStats.ganhosSemana)],
+                          ['Realizado hoje', earnings.loading || earnings.error ? '—' : formatServicePriceCents(earnedToday)],
                           ['Serviços', profissionalStats.total || 0],
                           ['Avaliação', profissionalStats.notaMedia ? `${profissionalStats.notaMedia.toFixed(1)} ★` : '--'],
                         ].map(([label, value]) => (
@@ -4067,37 +4278,12 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
               </div>
             </div>
 
-            {tab === 'inbox' && (
-              <div className="mb-3 overflow-hidden rounded-[24px] bg-white border border-slate-200 shadow-[0_14px_44px_rgba(15,23,42,0.12)] md:mb-4 md:rounded-[32px] md:shadow-[0_18px_60px_rgba(15,23,42,0.14)]">
-                <div className="px-4 py-3 border-b border-slate-200 bg-gradient-to-br from-white to-slate-50">
-                  <div className="text-base font-extrabold text-slate-950">💬 Inbox</div>
-                  <div className="mt-1 text-xs text-slate-500">Notificações, conversas dos pedidos aceitos e histórico rápido.</div>
-                </div>
-
-                <div className="space-y-3 p-3 bg-slate-50">
-                  <CentralNotificacoes
-                    meuId={meuId}
-                    corres={corres}
-                    onAbrirChat={abrirChatFocado}
-                    onAbrirPedido={abrirPedidoFocado}
-                    onAction={abrirAcaoNotificacao}
-                    onToast={showToast}
-                  />
-
-                  <ListaConversas
-                    meuId={meuId}
-                    onAbrirChat={(pedidoId) => {
-                      const p = corres.find((x) => x.id === pedidoId)
-                      if (p) {
-                        abrirChatFocado(p)
-                      } else {
-                        router.push(`/chat/${encodeURIComponent(String(pedidoId))}?voltar=${modoApp}`)
-                      }
-                    }}
-                  />
-                </div>
-              </div>
-            )}
+            {tab === 'inbox' ? renderCommunicationCenter({
+              activeTab: correCommunicationTab, onTabChange: setCorreCommunicationTab, className: 'mb-3 md:mb-4',
+            }) : null}
+            {tab !== 'inbox' && correNoticesOpen ? renderCommunicationCenter({
+              initialTab: 'notices', onClose: fecharComunicacao,
+            }) : null}
           </>
         )}
 
@@ -4113,14 +4299,18 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
 
                 <div className="h-full min-h-0">
                   <AgendaProfissional
+                    key={`agenda:${meuId}`}
                     uid={meuId}
                     nome={meuNome}
                     fotoURL={fotoURL}
                     privateRequests={privateRequests}
+                    privateRequestsLoading={privateRequestsLoading}
+                    privateRequestsError={privateRequestsError}
                     notificacoesCount={notificacoesNaoLidas}
                     onAbrirPerfil={() => setOpenProfileMenu(true)}
-                    onAbrirNotificacoes={() => setTab('inbox')}
+                    onAbrirNotificacoes={abrirNotificacoesCorre}
                     onAbrirChat={abrirChatFocado}
+                    onPreloadChat={preloadChatFocado}
                     onToast={showToast}
                     reserveFloatingControls
                   />
@@ -4129,160 +4319,14 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
             )}
 
             {tab === 'ganhos' && (
-              <div className="-mx-2.5 -mt-5 bg-[#050b12] px-3 pt-4 pb-28 text-white md:mx-0 md:-mt-6 md:rounded-[36px] md:px-8 md:pt-6 md:pb-10">
-                <section className="mb-3 overflow-hidden rounded-[30px] border border-white/10 bg-[radial-gradient(circle_at_18%_0%,rgba(11,115,255,0.18),transparent_34%),linear-gradient(180deg,#07111f_0%,#050b12_100%)] shadow-[0_24px_80px_rgba(0,0,0,0.36)] md:mb-4 md:rounded-[38px]">
-                  <div className="flex items-center justify-between gap-3 px-4 pt-4 md:px-6 md:pt-5">
-                    <button
-                      type="button"
-                      onClick={() => setTab('corre')}
-                      className="grid h-10 w-10 place-items-center rounded-2xl border border-white/10 bg-white/8 text-lg font-black text-white transition hover:bg-white/12"
-                      title="Voltar"
-                    >
-                      ←
-                    </button>
-                    <div className="text-sm font-black md:text-base">Ganhos Corre/Prof</div>
-                    <button
-                      type="button"
-                      onClick={() => abrirPerfilDrawer('profissional', 'config')}
-                      className="grid h-10 w-10 place-items-center rounded-2xl border border-white/10 bg-white/8 text-lg font-black text-white transition hover:bg-white/12"
-                      title="Perfil profissional"
-                    >
-                      ⚙
-                    </button>
-                  </div>
-
-                  <div className="px-4 pt-4 md:px-6 md:pt-5">
-                    <div className="grid grid-cols-2 gap-1 rounded-2xl border border-white/10 bg-white/[0.055] p-1">
-                      {[
-                        ['corre', 'Corre', formatMoneyBR(ganhosStatsPorModo.corre.ganhosTotal)],
-                        ['prof', 'Prof', formatMoneyBR(ganhosStatsPorModo.prof.ganhosTotal)],
-                      ].map(([id, label, value]) => {
-                        const active = ganhosModo === id
-                        return (
-                          <button
-                            key={id}
-                            type="button"
-                            onClick={() => setGanhosModo(id)}
-                            className={[
-                              'rounded-xl px-3 py-2 text-left transition active:scale-[0.98]',
-                              active ? 'bg-[#ffd91a] text-blue-950 shadow-[0_10px_24px_rgba(250,204,21,0.24)]' : 'text-slate-300 hover:bg-white/[0.08]',
-                            ].join(' ')}
-                          >
-                            <span className="block text-xs font-black">{label}</span>
-                            <span className="mt-0.5 block truncate text-[11px] font-black opacity-80">{value}</span>
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-
-                  <div className="px-4 pt-5 text-center md:px-6">
-                    <div className="text-3xl font-black leading-none text-white md:text-5xl">
-                      {formatMoneyBR(ganhosSelecionados.ganhosSemana)}
-                    </div>
-                    <div className="mt-1 text-xs font-bold text-slate-400 md:text-sm">Ganhos da semana em {ganhosSelecionados.label}</div>
-                  </div>
-
-                  <div className="px-4 pt-5 md:px-6 md:pt-7">
-                    <div className="grid h-36 grid-cols-7 items-end gap-2 border-b border-white/10 pb-2 md:h-44 md:gap-4">
-                      {ganhosSelecionados.semana.map((dia) => {
-                        const value = Number(dia.value || 0)
-                        const height = Math.max(value > 0 ? 18 : 3, Math.round((value / ganhosMaxDia) * 112))
-                        return (
-                          <div key={dia.key} className="flex min-w-0 flex-col items-center gap-2">
-                            <div className="h-5 text-[10px] font-black text-slate-400">
-                              {value > 0 ? Math.round(value) : '-'}
-                            </div>
-                            <div className="flex h-24 items-end md:h-32">
-                              <div
-                                className={[
-                                  "w-5 rounded-t-xl shadow-[0_12px_28px_rgba(0,0,0,0.24)] md:w-7",
-                                  value > 0
-                                    ? "bg-[linear-gradient(180deg,#ffd91a_0%,#0b73ff_100%)]"
-                                    : "bg-white/12",
-                                ].join(" ")}
-                                style={{ height }}
-                              />
-                            </div>
-                            <div className="truncate text-[10px] font-black capitalize text-slate-400">{dia.label}</div>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  </div>
-
-                  <div className="p-4 md:p-6">
-                    <div className="rounded-[24px] border border-white/10 bg-white/[0.055] p-3 md:rounded-[28px] md:p-4">
-                      <div className="text-sm font-black text-white">Resumo de {ganhosSelecionados.label}</div>
-                      <div className="mt-3 grid gap-2">
-                        {[
-                          ['Serviços realizados', ganhosSelecionados.concluidos || 0],
-                          ['Avaliação média', ganhosSelecionados.notaMedia ? `${ganhosSelecionados.notaMedia.toFixed(1)} ★` : 'Sem nota'],
-                          ['Taxa de conclusão', `${ganhosSelecionados.taxaConclusao || 0}%`],
-                          ['Ticket médio', ganhosSelecionados.ticketMedio ? formatMoneyBR(ganhosSelecionados.ticketMedio) : 'R$ 0,00'],
-                        ].map(([label, value]) => (
-                          <div key={label} className="flex items-center justify-between gap-3 rounded-2xl bg-white/[0.045] px-3 py-2.5">
-                            <span className="text-xs font-bold text-slate-300">{label}</span>
-                            <span className="text-sm font-black text-white">{value}</span>
-                          </div>
-                        ))}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setFiltro('todos')}
-                        className="mt-3 h-11 w-full rounded-2xl border border-white/10 bg-white/8 text-sm font-black text-white shadow-[0_14px_34px_rgba(0,0,0,0.18)] transition hover:bg-white/12"
-                      >
-                        Ver extrato completo
-                      </button>
-                    </div>
-                  </div>
-                </section>
-                <section className="overflow-hidden rounded-[28px] border border-white/10 bg-white/[0.04] shadow-[0_18px_48px_rgba(0,0,0,0.20)] md:rounded-[34px]">
-                  <div className="flex items-center justify-between gap-3 border-b border-white/10 bg-white/[0.035] px-4 py-3 md:px-5 md:py-4">
-                    <div>
-                      <div className="text-[10px] font-black uppercase tracking-[0.18em] text-[#ffd91a]">Extrato</div>
-                      <div className="mt-0.5 text-lg font-black text-white md:text-xl">Ganhos recentes de {ganhosSelecionados.shortLabel}</div>
-                    </div>
-                    <span className="rounded-full bg-[#ffd91a] px-3 py-1 text-xs font-black text-blue-950">
-                      {formatMoneyBR(ganhosSelecionados.ganhosTotal)}
-                    </span>
-                  </div>
-
-                  <div className="grid gap-2 p-3 md:p-4">
-                    {ganhosRecentes.length === 0 ? (
-                      <div className="rounded-2xl border border-dashed border-white/10 bg-white/[0.035] px-4 py-5 text-center text-sm font-bold text-slate-400">
-                        Nenhum ganho de {ganhosSelecionados.label} concluído ainda.
-                      </div>
-                    ) : (
-                      ganhosRecentes.map((p) => (
-                        <button
-                          key={p.id}
-                          type="button"
-                          onClick={() => abrirPedidoFocado(p)}
-                          className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.045] px-3 py-3 text-left shadow-sm transition hover:bg-white/[0.075]"
-                        >
-                          <div className="min-w-0">
-                            <div className="line-clamp-1 text-sm font-black text-white">{p.titulo || 'Serviço concluído'}</div>
-                            <div className="mt-0.5 text-xs font-semibold text-slate-400">
-                              {formatDataHora(p.concluidoEm || p.atualizadoEm || p.criadoEm)}
-                            </div>
-                          </div>
-                          <div className="shrink-0 rounded-full bg-[#ffd91a] px-3 py-1 text-xs font-black text-blue-950">
-                            {formatMoneyBR(getValorPedido(p.valor))}
-                          </div>
-                        </button>
-                      ))
-                    )}
-                  </div>
-                </section>
-              </div>
+              <AttendanceEarningsPanel earnings={earnings} onBack={() => setTab('corre')} onOpenAttendance={abrirChatFocado} />
             )}
 
             {tab === 'seguranca' && (
               <div className="mb-4">
                 <PainelProblemasDenuncias
                   meuId={meuId}
-                  corres={corres}
+                  corres={pedidosConhecidos}
                   onAbrirChat={abrirChatFocado}
                   onAbrirPedido={abrirPedidoFocado}
                 />
@@ -4292,19 +4336,22 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
         {/* CLIENTE */}
         {modoApp === 'cliente' && (
           <div className="space-y-4">
-            <ClienteHome
+            <ClientHome
               currentUid={meuId}
               meuNome={meuNome}
               onlineUsers={onlineUsers}
+              onlineLoading={!publicAvailabilityStatus.loaded || !registeredUsersStatus.loaded}
+              onlineError={publicAvailabilityStatus.error || registeredUsersStatus.error}
               registeredUsers={registeredUsers}
+              profilesLoading={!registeredUsersStatus.loaded}
               publicPortfolio={publicPortfolioObj}
-              viewerLocation={meuUserProfile?.local || meuUserProfile?.location || meuUserProfile?.profile?.local || null}
-              viewerRegion={meuUserProfile?.cidade || meuUserProfile?.profile?.cidade || ''}
-              onCriarPedido={() => setOpenIA(true)}
-              onIrAoVivo={() => {
-                setOpenMapaAoVivo(true)
-              }}
-              onAbrirNotificacoes={() => setClientePainelBaixo('notificacoes')}
+              publicPortfolioMeta={publicPortfolioMetaObj}
+              portfolioLoading={!publicPortfolioStatus.loaded || !registeredUsersStatus.loaded}
+              portfolioError={publicPortfolioStatus.error || registeredUsersStatus.error}
+              onCriarPedido={abrirCriacaoCliente}
+              onIrAoVivo={abrirMapaCliente}
+              onAbrirNotificacoes={abrirNotificacoesCliente}
+              notificacoesCount={notificacoesNaoLidas}
               onAbrirPerfil={abrirPerfilCliente}
               onAgendar={abrirAgendaCliente}
               onBackToMode={typeof onBackToMode === 'function' ? voltarModoLimpo : undefined}
@@ -4423,13 +4470,13 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
               </div>
             </div>
 
-            {loadingPedidos && (
+            {loadingPedidosVisivel && (
               <div className={`mb-3 text-sm text-gray-200 rounded-2xl p-3 ${glassCard}`}>⏳ Carregando pedidos...</div>
             )}
 
-            {!loadingPedidos && erroPedidos && (
+            {!loadingPedidosVisivel && erroPedidosVisivel && (
               <div className="mb-3 text-sm text-red-200 bg-red-500/15 border border-red-400/20 rounded-2xl p-3 ">
-                ❌ {erroPedidos}
+                ❌ {erroPedidosVisivel}
               </div>
             )}
 
@@ -4451,17 +4498,22 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
             ) : null}
 
             <div data-tutorial="lista-pedidos" className="grid grid-cols-1 items-stretch gap-2.5 pb-52 min-[360px]:grid-cols-2 min-[360px]:gap-3 sm:pb-48 md:grid-cols-2 md:gap-3 md:pb-32 lg:grid-cols-3 xl:grid-cols-4">
-              {!loadingPedidos && !erroPedidos && pedidosTotalElegivel === 0 && (
+              {!loadingPedidosVisivel && !erroPedidosVisivel && pedidosTotalElegivel === 0 && (
                 <div className="col-span-full rounded-[24px] bg-slate-50 p-5 text-center text-sm font-bold text-slate-500">
                   Nenhum trabalho para mostrar agora.
                 </div>
               )}
 
               {pedidosRenderizados.map((p, index) => {
-                const status = normalizeAtendimentoStatus(p.status)
+                const status = normalizeServiceAttendanceStatus({
+                  status: p.status,
+                  kind: 'pedido',
+                  type: p.tipo,
+                  record: p,
+                })
                 const aceitoPorMim = p?.aceite?.id === meuId
                 const temAceitador = !!p?.aceite?.id
-                const mapOk = !!(p?.local?.lat != null && p?.local?.lng != null)
+                const mapOk = Boolean(orderMapLocations(p, mapViewerUid, !p.publicDiscovery).pedidoLocal)
                 const freshness = getRequestFreshness(p, pedidosFreshnessNow)
 
                 const b = boostInfo(p)
@@ -4478,8 +4530,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
                     : isPedidoAtivoStatus(status)
                       ? 'Aceito'
                       : 'Aberto'
-                const valorNumerico = getValorPedido(p.valor)
-                const temValor = p.valor != null && Number.isFinite(valorNumerico) && valorNumerico > 0
+                const price = attendancePricePresentation(p)
                 const tituloPedido = p.titulo || '(sem titulo)'
                 const pedidoTheme = getPedidoCardTheme({
                   categoriaId: p?.categoriaId || p?.categoria,
@@ -4490,6 +4541,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
                 const distanciaPedido = formatDistancePedido(p, meuUserNode)
                 const tempoPostado = formatTempoPostado(p.criadoEm || p.createdAt || p.atualizadoEm)
                 const dataCurtaPedido = formatDataCurtaPedido(p.criadoEm || p.createdAt || p.atualizadoEm)
+                const cardAbreChat = status !== ATENDIMENTO_STATUS.ABERTO && (souCriador(p) || souAceitador(p))
 
                 return (
                   <motion.div
@@ -4543,6 +4595,9 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
                       <button
                         type="button"
                         onClick={() => abrirFichaPedido(p)}
+                        onPointerEnter={cardAbreChat ? () => preloadChatFocado(p) : undefined}
+                        onPointerDown={cardAbreChat ? () => preloadChatFocado(p) : undefined}
+                        onFocus={cardAbreChat ? () => preloadChatFocado(p) : undefined}
                         aria-busy={abrindoEstePedido}
                         className="min-w-0 text-left"
                         title={tituloPedido}
@@ -4570,6 +4625,9 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
                             </span>
                           ) : null}
                         </div>
+                        {filtro === 'abertos' && ORDER_AREA_LABELS[p.geoCoverage] ? (
+                          <p className="mt-1 text-[11px] font-bold text-slate-600">{ORDER_AREA_LABELS[p.geoCoverage]}</p>
+                        ) : null}
 
                         <div className="mt-2 line-clamp-2 min-h-[40px] break-words text-[17px] font-black leading-[1.12] text-slate-950 md:text-[18px]">
                           {tituloPedido}
@@ -4594,7 +4652,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
                         <div
                           className="max-w-[42px] break-words rounded-full px-0.5 py-0.5 text-left text-[9.5px] font-black leading-tight text-blue-950 min-[390px]:max-w-[58px] min-[390px]:text-[10px] md:max-w-[96px] md:px-1 md:text-xs"
                         >
-                          {temValor ? formatMoneyBR(valorNumerico) : 'Combinar'}
+                          <span title={price.label}>{price.value}</span>
                         </div>
                         <div
                           className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-sm shadow-[0_8px_14px_rgba(15,23,42,0.08)] ring-1 ring-white/80 min-[390px]:h-7 min-[390px]:w-7 min-[390px]:text-base md:h-9 md:w-9 md:text-xl"
@@ -4615,7 +4673,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
                             aria-busy={abrindoEstePedido}
                             type="button"
                           >
-                            {abrindoEstePedido ? 'Abrindo...' : aceitandoId === p.id ? '...' : 'Aceitar'}
+                            {abrindoEstePedido ? 'Abrindo...' : aceitandoId === p.id ? '...' : p.geoCoverage === 'outside' ? 'Ver pedido' : 'Aceitar'}
                           </button>
                         ) : (
                           <span className="min-h-[38px] min-w-[48px] flex-1 rounded-[13px] bg-slate-100 px-1 py-2 text-center text-[9px] font-black uppercase tracking-[0.06em] text-slate-600 ring-1 ring-slate-200 min-[390px]:min-w-[52px] min-[390px]:px-1.5 min-[390px]:text-[9.5px] md:min-w-[58px] md:px-2">
@@ -4804,30 +4862,33 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
                         </button>
                       )}
 
-                      {([ATENDIMENTO_STATUS.EM_ANDAMENTO, ATENDIMENTO_STATUS.CHEGOU, ATENDIMENTO_STATUS.AGUARDANDO_CONFIRMACAO, ATENDIMENTO_STATUS.FINALIZADO].includes(status)) && (souCriador(p) || souAceitador(p)) ? (
-                        <button className={btnDark} onClick={() => abrirChatFocado(p)} type="button">
+                      {([ATENDIMENTO_STATUS.EM_ANDAMENTO, ATENDIMENTO_STATUS.A_CAMINHO, ATENDIMENTO_STATUS.CHEGOU, ATENDIMENTO_STATUS.AGUARDANDO_CONFIRMACAO, ATENDIMENTO_STATUS.FINALIZADO, ATENDIMENTO_STATUS.CANCELADO].includes(status)) && (souCriador(p) || souAceitador(p)) ? (
+                        <button
+                          className={btnDark}
+                          onClick={() => abrirChatFocado(p)}
+                          onPointerEnter={() => preloadChatFocado(p)}
+                          onPointerDown={() => preloadChatFocado(p)}
+                          onFocus={() => preloadChatFocado(p)}
+                          type="button"
+                        >
                           💬 Chat
                         </button>
                       ) : null}
 
                       {status === ATENDIMENTO_STATUS.ACEITO && (souCriador(p) || souAceitador(p)) ? (
-                        <button className={btnDark} onClick={() => abrirFichaPedido(p)} type="button">
+                        <button
+                          className={btnDark}
+                          onClick={() => abrirFichaPedido(p)}
+                          onPointerEnter={() => preloadChatFocado(p)}
+                          onPointerDown={() => preloadChatFocado(p)}
+                          onFocus={() => preloadChatFocado(p)}
+                          type="button"
+                        >
                           Detalhes
                         </button>
                       ) : null}
 
-                      {aceitoPorMim && status === ATENDIMENTO_STATUS.ACEITO && (
-                        <button
-                          className={`${btnPrimary} col-span-2 disabled:opacity-60 md:col-span-1`}
-                          onClick={() => avancarAtendimento(p, ATENDIMENTO_STATUS.EM_ANDAMENTO)}
-                          disabled={atendimentoId === p.id}
-                          type="button"
-                        >
-                          {atendimentoId === p.id ? 'Iniciando...' : 'Iniciar atendimento'}
-                        </button>
-                      )}
-
-                      {([ATENDIMENTO_STATUS.ACEITO, ATENDIMENTO_STATUS.EM_ANDAMENTO, ATENDIMENTO_STATUS.CHEGOU, ATENDIMENTO_STATUS.AGUARDANDO_CONFIRMACAO].includes(status)) && (souCriador(p) || souAceitador(p)) && (
+                      {([ATENDIMENTO_STATUS.EM_ANDAMENTO, ATENDIMENTO_STATUS.A_CAMINHO, ATENDIMENTO_STATUS.CHEGOU, ATENDIMENTO_STATUS.AGUARDANDO_CONFIRMACAO].includes(status)) && (souCriador(p) || souAceitador(p)) && (
                         <button
                           className="col-span-2 min-h-[38px] rounded-[16px] border border-red-200 bg-white px-2 py-2 text-[11px] font-black text-red-700 shadow-sm transition hover:bg-red-50 md:col-span-1 md:px-3 md:text-xs"
                           onClick={() => abrirProblema(p)}
@@ -4842,54 +4903,10 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
                           data-tutorial="aceitar-pedido"
                           className={`${btnPrimary} disabled:opacity-60`}
                           onClick={() => aceitarCorre(p)}
-                          disabled={aceitandoId === p.id}
+                          disabled={aceitandoId === p.id || p.geoCoverage === 'outside'}
                           type="button"
                         >
                           {aceitandoId === p.id ? 'Aceitando…' : 'Aceitar'}
-                        </button>
-                      )}
-
-                      {aceitoPorMim && status === ATENDIMENTO_STATUS.ACEITO && (
-                        <button
-                          className={`${btnDanger} col-span-2 disabled:opacity-60 md:col-span-1`}
-                          onClick={() => cancelarAceite(p)}
-                          disabled={cancelandoId === p.id}
-                          type="button"
-                        >
-                          {cancelandoId === p.id ? 'Cancelando…' : 'Cancelar'}
-                        </button>
-                      )}
-
-                      {aceitoPorMim && status === ATENDIMENTO_STATUS.EM_ANDAMENTO && (
-                        <button
-                          className={`${btnPrimary} col-span-2 disabled:opacity-60 md:col-span-1`}
-                          onClick={() => avancarAtendimento(p, ATENDIMENTO_STATUS.CHEGOU)}
-                          disabled={atendimentoId === p.id}
-                          type="button"
-                        >
-                          {atendimentoId === p.id ? 'Atualizando...' : 'Cheguei ao local'}
-                        </button>
-                      )}
-
-                      {aceitoPorMim && status === ATENDIMENTO_STATUS.CHEGOU && (
-                        <button
-                          className={`${btnPrimary} col-span-2 disabled:opacity-60 md:col-span-1`}
-                          onClick={() => avancarAtendimento(p, ATENDIMENTO_STATUS.AGUARDANDO_CONFIRMACAO)}
-                          disabled={atendimentoId === p.id}
-                          type="button"
-                        >
-                          {atendimentoId === p.id ? 'Solicitando...' : 'Solicitar finalização'}
-                        </button>
-                      )}
-
-                      {status === ATENDIMENTO_STATUS.AGUARDANDO_CONFIRMACAO && souCriador(p) && (
-                        <button
-                          className="col-span-2 min-h-[38px] rounded-[16px] bg-emerald-600 px-2 py-2 text-[11px] font-black text-white shadow-md shadow-emerald-500/20 transition hover:bg-emerald-700 disabled:opacity-60 md:col-span-1 md:px-3 md:text-xs"
-                          onClick={() => abrirConclusao(p)}
-                          disabled={serviçondoId === p.id}
-                          type="button"
-                        >
-                          {serviçondoId === p.id ? 'Confirmando…' : 'Concluir'}
                         </button>
                       )}
 
@@ -4911,38 +4928,11 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
                       )}
                     </div>
 
-                    {chatPedido?.id === p.id && (
-                      <div className="pt-2">
-                        <div className="flex items-center justify-between">
-                          <div className="text-xs text-slate-500">
-                            Chat do pedido: <b className="text-slate-800">{p.titulo || p.id}</b>
-                          </div>
-                          <button
-                            className="text-[11px] md:text-xs px-2 py-0.5 md:py-1 rounded-lg bg-white/10 hover:bg-white/15 border border-white/10 text-white"
-                            onClick={() => setChatPedido(null)}
-                            type="button"
-                          >
-                            Fechar chat
-                          </button>
-                        </div>
-
-                        <ChatMensagens
-                          pedidoId={p.id}
-                          meuId={meuId}
-                          meuNome={meuNome}
-                          pedidoTitulo={p.titulo || 'Corre aqui'}
-                          outroUser={getOutroUserComPresence(p)}
-                          planoAtual={meuUserNode?.plano || 'free'}
-                          mostrarAnuncio={false}
-                          onToast={showToast}
-                        />
-                      </div>
-                    )}
                   </motion.div>
                 )
               })}
 
-              {!loadingPedidos && !erroPedidos && pedidosTotalElegivel > 0 ? (
+              {!loadingPedidosVisivel && !erroPedidosVisivel && pedidosTotalElegivel > 0 ? (
                 <div className="col-span-full flex flex-col items-center gap-2 rounded-[22px] border border-slate-200 bg-slate-50/80 px-4 py-3 text-center">
                   <div className="text-[11px] font-black text-slate-500">
                     {pedidosTotalRenderizado} de {pedidosTotalElegivel} pedidos
@@ -4957,132 +4947,75 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
                     >
                       Carregar mais pedidos
                     </button>
-                  ) : (
-                    <div className="text-xs font-bold text-slate-500">Todos os pedidos foram carregados.</div>
-                  )}
+                  ) : null}
                 </div>
+              ) : null}
+              {filtro === 'abertos' && !loadingPedidosVisivel && !erroPedidosVisivel && (olderOrdersCursor || publicPageHistory.length) ? (
+                <nav aria-label="Páginas de pedidos abertos" className="col-span-full flex flex-wrap justify-center gap-x-4 border-t border-slate-200 pt-2">
+                  {publicPageHistory.length ? <button type="button" className="min-h-11 text-sm font-bold text-blue-800"
+                    onClick={() => setOrderPage({ uid: meuId, history: publicPageHistory.slice(0, -1) })}>Página mais recente</button> : null}
+                  {olderOrdersCursor ? <button type="button" className="min-h-11 text-sm font-bold text-blue-800"
+                    onClick={() => setOrderPage({ uid: meuId, history: [...publicPageHistory, olderOrdersCursor] })}>Pedidos anteriores</button> : null}
+                </nav>
               ) : null}
             </div>
           </div>
         )}
 
         {/* MODAL IA */}
-        <ModalIA open={openIA} onClose={() => setOpenIA(false)} abrirCriacaoManual={() => setOpenIA(false)} />
+        {openIA ? (
+          <ModalIA
+            open
+            onClose={() => setOpenIA(false)}
+            abrirCriacaoManual={() => setOpenIA(false)}
+            meuId={meuId}
+            meuNome={meuNome}
+          />
+        ) : null}
 
         {/* MAPA DO PEDIDO */}
-        {mapItem && (
+        {mapItem && mapItemLocations.pedidoLocal && (
           <MapinhaModal
             open={!!mapItem}
             onClose={() => setMapItem(null)}
-            pedidoLocal={mapItem?.local || null}
-            aceiteLocal={mapItem?.aceite?.local || null}
+            {...mapItemLocations}
             titulo={mapItem.titulo || 'Corre aqui'}
             infoExtra={{
               status: mapItem.status || 'aberto',
               criador: mapItem?.criador?.nome || 'Anônimo',
               aceitador: mapItem?.aceite?.nome || null,
             }}
-            onlineUsers={onlineUsersParaPerfil}
-            limitOnlineMarkers={minhasConfiguracoesMapa.limiteOnline}
             myUid={meuId}
-            mapSettings={minhasConfiguracoesMapa}
-            onClickUser={(u) => setUsuarioSelecionado(u)}
           />
         )}
 
-        {/* MAPA AO VIVO */}
-        {openMapaAoVivo && (
-          <>
-            <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[100000] w-[min(92vw,520px)] px-3">
-              <div className="rounded-3xl bg-white border border-slate-200 shadow-[0_18px_60px_rgba(15,23,42,0.16)] p-2">
-                <div className="flex items-center gap-2">
-                  <div className="w-10 h-10 rounded-2xl bg-blue-50 border border-blue-100 flex items-center justify-center text-lg">
-                    🔎
-                  </div>
-
-                  <input
-                    value={buscaUsuarioMapa}
-                    onChange={(e) => setBuscaUsuarioMapa(e.target.value)}
-                    placeholder="Buscar usuário online por nome ou cidade"
-                    className="min-w-0 flex-1 px-2 py-2 bg-transparent text-slate-900 placeholder:text-slate-600 outline-none text-sm font-semibold"
-                  />
-
-                  {buscaUsuarioMapa ? (
-                    <button
-                      type="button"
-                      onClick={() => setBuscaUsuarioMapa('')}
-                      className="w-9 h-9 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold"
-                      title="Limpar busca"
-                    >
-                      ✕
-                    </button>
-                  ) : null}
-                </div>
-              </div>
-            </div>
-
-            <MapinhaModal
-              open={openMapaAoVivo}
-              onClose={() => {
-                setOpenMapaAoVivo(false)
-                setBuscaUsuarioMapa('')
-              }}
-              pedidoLocal={null}
-              aceiteLocal={null}
-              titulo="Mapa ao vivo"
-              infoExtra={{
-                status: 'online',
-                criador: meuNome || 'Anônimo',
-                aceitador: null,
-              }}
-              onlineUsers={onlineUsersFiltrados}
-              limitOnlineMarkers={minhasConfiguracoesMapa.limiteOnline}
-              myUid={meuId}
-              mapSettings={minhasConfiguracoesMapa}
-            />
-          </>
+        {openMapaAoVivo && meuId && auth.currentUser?.uid === meuId && (
+          <DiscoveryMapData
+            key={meuId + ':' + modoApp}
+            uid={meuId}
+            kind={modoApp === 'cliente' ? 'professionals' : 'orders'}
+            orders={modoApp === 'corre' ? corres : undefined}
+            orderCursor={olderOrdersCursor}
+            orderPolicy={currentWorkPolicy}
+            ordersLoading={loadingPedidos}
+            ordersError={erroPedidos}
+            includeOrder={(pedido, category) => !getPedidoListExclusionReason({
+              pedido, filtro: 'abertos', meuId, isProfissional,
+              categoriaFiltro: category || 'todas', buscaTerm: '', now: pedidosFreshnessNow,
+            })}
+            onClose={() => setOpenMapaAoVivo(false)}
+            onOpenProfessional={(profile, location) => {
+              setOpenMapaAoVivo(false)
+              abrirPerfilCliente(profile, location, {
+                directoryReturn: { resume: () => setOpenMapaAoVivo(true), release: () => {} },
+              })
+            }}
+            onOpenOrder={(order) => {
+              setOpenMapaAoVivo(false)
+              abrirFichaPedido(order)
+            }}
+          />
         )}
-
-
-        {/* CHAT MODAL NO MODO CLIENTE */}
-        {modoApp === 'cliente' && chatPedido && !clientePainelBaixo && (
-          <div className="fixed inset-0 z-[99999] bg-black/70  flex items-center justify-center p-3">
-            <div className="w-full max-w-2xl rounded-2xl bg-[#0b1220] border border-white/10 shadow-2xl overflow-hidden">
-              <div className="flex items-center justify-between px-4 py-3 border-b border-white/10 bg-white/5">
-                <div>
-                  <div className="text-sm font-semibold text-white">
-                    Conversa do pedido
-                  </div>
-                  <div className="text-xs text-slate-500">
-                    {chatPedido?.titulo || 'Corre aqui'}
-                  </div>
-                </div>
-
-                <button
-                  className="text-xs px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/10 text-white"
-                  onClick={() => setChatPedido(null)}
-                  type="button"
-                >
-                  Fechar
-                </button>
-              </div>
-
-              <div className="p-3">
-                <ChatMensagens
-                  pedidoId={chatPedido.id}
-                  meuId={meuId}
-                  meuNome={meuNome}
-                  pedidoTitulo={chatPedido.titulo || 'Corre aqui'}
-                  outroUser={getOutroUserComPresence(chatPedido)}
-                  planoAtual={meuUserNode?.plano || 'free'}
-                  mostrarAnuncio={false}
-                  onToast={showToast}
-                />
-              </div>
-            </div>
-          </div>
-        )}
-
         {/* EDITAR */}
         {editItem && (
           <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/70">
@@ -5136,14 +5069,22 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
 
       {usuarioSelecionado && (
         <PerfilPublico
+          key={meuId + ':' + publicProfileUid}
           user={usuarioSelecionado}
-          onClose={() => setUsuarioSelecionado(null)}
-          onPedirServico={(u, servico) => {
-            criarPedidoDiretoPortfolio(u, servico)
+          viewerUser={auth.currentUser}
+          serviceLocation={directoryLocation?.owner === meuId && directoryLocation.professional === publicProfileUid
+            ? directoryLocation.value?.request : undefined}
+          onClose={() => fecharFichaPublica(true)}
+          onPedirServico={criarPedidoDiretoPortfolio}
+          onManageOwnProfile={(section) => {
+            if (!meuId || meuId !== publicProfileUid || auth.currentUser?.uid !== meuId) return
+            fecharFichaPublica()
+            abrirPerfilDrawer('profissional', section === 'portfolio' ? 'portfolio' : 'perfilProfissional')
           }}
-          onAgendar={(u, servico) => {
-            setUsuarioSelecionado(null)
-            abrirAgendaCliente(u, servico)
+          onAgendar={async (u, servico) => {
+            const opened = await abrirAgendaCliente(u, servico)
+            if (opened) fecharFichaPublica()
+            return opened
           }}
         />
       )}
@@ -5154,7 +5095,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
       
 
 
-      {modoApp === 'cliente' && !isMapOpen && !openIA && (
+      {modoApp === 'cliente' && clientePainelBaixo !== 'meusPedidos' && !isMapOpen && !openIA && (
         <div
           className={[
             'fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+0.45rem)] z-[99980] px-3 pointer-events-none transition-all duration-300 ease-out md:left-1/2 md:right-auto md:bottom-7 md:w-full md:max-w-[1024px] md:-translate-x-1/2 md:px-[52px]',
@@ -5166,7 +5107,6 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
               type="button"
               onClick={() => {
                 setClientePainelBaixo('')
-                setChatPedido(null)
                 try {
                   window.scrollTo({ top: 0, behavior: 'smooth' })
                 } catch {}
@@ -5226,7 +5166,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
               data-tutorial="chat"
               className={[
                 'relative flex h-[54px] min-w-0 flex-col items-center justify-center rounded-[20px] text-[10px] font-black transition-all duration-200 active:scale-[0.96] md:h-[104px] md:rounded-[30px] md:text-[20px]',
-                clientePainelBaixo === 'conversas' || clientePainelBaixo === 'chat'
+                clientePainelBaixo === 'conversas'
                   ? 'bg-[#ffd91a] text-blue-950 shadow-[0_10px_24px_rgba(250,204,21,0.24)]'
                   : 'text-slate-600 hover:bg-slate-100 md:text-slate-500 md:hover:bg-slate-50 md:hover:text-blue-950',
               ].join(' ')}
@@ -5289,7 +5229,41 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
         </div>
       )}
 
-      {modoApp === 'cliente' && clientePainelBaixo && (
+      {modoApp === 'cliente' && (clientePainelBaixo === 'conversas' || clientePainelBaixo === 'notificacoes')
+        ? renderCommunicationCenter({
+          initialTab: clientePainelBaixo === 'notificacoes' ? 'notices' : 'conversations', onClose: fecharComunicacao,
+        }) : null}
+
+      {modoApp === 'cliente' && clientePainelBaixo === 'meusPedidos' && meuId && auth.currentUser?.uid === meuId && (
+        <div data-install-banner-block className="fixed inset-0 z-[8900] flex justify-center bg-slate-50">
+          <MeusPedidosCliente
+            key={`my-orders:${meuId}`}
+            meuId={meuId}
+            corres={pedidosConhecidos}
+            privateRequests={privateRequests}
+            publicOrdersLoading={loadingPedidos || loadingPedidosParticipantes}
+            privateRequestsLoading={privateRequestsLoading}
+            onClose={() => setClientePainelBaixo('')}
+            onAbrirChat={abrirChatFocado}
+            onPreloadChat={preloadChatFocado}
+            onAbrirPedido={(pedido) => {
+              saveListState(true)
+              navigateOnce(`/pedido/${encodeURIComponent(pedido.id)}?voltar=cliente&meusPedidos=1`)
+            }}
+            onVerMapa={(pedido, locations) => {
+              if (auth.currentUser?.uid !== meuId || !locations.allowRoute || !locations.pedidoLocal) return
+              setMapItem({
+                id: pedido.id, status: locations.status, titulo: pedido.title,
+                local: locations.pedidoLocal, criador: { id: meuId },
+                aceite: { id: locations.professionalId, nome: pedido.professional?.name, local: locations.aceiteLocal },
+              })
+            }}
+            onProblemaServico={abrirProblema}
+          />
+        </div>
+      )}
+
+      {modoApp === 'cliente' && clientePainelBaixo === 'seguranca' && (
         <div
           className={[
             'fixed inset-0 z-[99990] flex justify-center',
@@ -5328,13 +5302,7 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
                   >
                     {clientePainelBaixo === 'meusPedidos'
                       ? 'Histórico de serviços'
-                      : clientePainelBaixo === 'chat'
-                        ? '💬 Conversa'
-                        : clientePainelBaixo === 'notificacoes'
-                          ? '🔔 Notificações'
-                          : clientePainelBaixo === 'seguranca'
-                            ? '🛡️ Segurança'
-                            : '💬 Caixa de conversas'}
+                      : '🛡️ Segurança'}
                   </div>
                 </div>
 
@@ -5342,7 +5310,6 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
                   type="button"
                   onClick={() => {
                     setClientePainelBaixo('')
-                    if (clientePainelBaixo === 'chat') setChatPedido(null)
                   }}
                   className={[
                     'h-9 w-9 rounded-xl font-black border transition active:scale-[0.97] md:h-11 md:w-11 md:rounded-2xl',
@@ -5363,96 +5330,13 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
                 clientePainelBaixo === 'meusPedidos' ? 'bg-slate-50' : 'bg-[#0f172a]',
               ].join(' ')}
             >
-              {clientePainelBaixo === 'meusPedidos' && (
-                <MeusPedidosCliente
-                  meuId={meuId}
-                  corres={corres}
-                  privateRequests={privateRequests}
-                  onAbrirChat={abrirChatFocado}
-                  onVerMapa={(pedido) => {
-                    setMapItem(pedido)
-                  }}
-                  onConfirmarServicoFeito={(pedido) => {
-                    abrirConclusao(pedido)
-                  }}
-                  onProblemaServico={abrirProblema}
-                  onAvaliarServico={abrirAvaliacao}
-                  onBoostPedido={abrirBoostPedido}
-                  onToast={showToast}
-                />
-              )}
-
-              {clientePainelBaixo === 'conversas' && (
-                <div className="overflow-hidden rounded-[20px] bg-[#0f172a] border border-slate-700 shadow-lg text-white md:rounded-[28px]">
-                  <ListaConversas
-                    meuId={meuId}
-                    onAbrirChat={(pedidoId) => {
-                      const p = corres.find((x) => x.id === pedidoId)
-
-                      if (p) {
-                        abrirChatFocado(p)
-                      } else {
-                        router.push(`/chat/${encodeURIComponent(String(pedidoId))}?voltar=${modoApp}`)
-                      }
-                    }}
-                  />
-                </div>
-              )}
-
-              {clientePainelBaixo === 'notificacoes' && (
-                <CentralNotificacoes
-                  meuId={meuId}
-                  corres={corres}
-                  onAbrirChat={abrirChatFocado}
-                  onAbrirPedido={abrirPedidoFocado}
-                  onAction={abrirAcaoNotificacao}
-                  onToast={showToast}
-                />
-              )}
-
               {clientePainelBaixo === 'seguranca' && (
                 <PainelProblemasDenuncias
                   meuId={meuId}
-                  corres={corres}
+                  corres={pedidosConhecidos}
                   onAbrirChat={abrirChatFocado}
                   onAbrirPedido={abrirPedidoFocado}
                 />
-              )}
-
-              {clientePainelBaixo === 'chat' && chatPedido && (
-                <div className="overflow-hidden rounded-[20px] bg-[#0f172a] border border-slate-700 shadow-lg text-white md:rounded-[28px]">
-                  <div className="border-b border-slate-700 bg-[#111827] px-3 py-2.5 md:px-4 md:py-3">
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="text-[10px] font-black uppercase tracking-[0.14em] text-blue-300 md:text-xs md:tracking-[0.16em]">Chat do pedido</div>
-                        <div className="mt-0.5 truncate text-sm font-black text-white md:mt-1 md:text-base">{chatPedido?.titulo || 'Corre aqui'}</div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setChatPedido(null)
-                          setClientePainelBaixo('conversas')
-                        }}
-                        className="rounded-xl bg-[#1e293b] px-3 py-1.5 text-xs font-black text-white border border-slate-700 hover:bg-[#263449] md:rounded-2xl md:py-2"
-                      >
-                        Voltar
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="p-2 md:p-3">
-                    <ChatMensagens
-                      pedidoId={chatPedido.id}
-                      meuId={meuId}
-                      meuNome={meuNome}
-                      pedidoTitulo={chatPedido.titulo || 'Corre aqui'}
-                      outroUser={getOutroUserComPresence(chatPedido)}
-                      planoAtual={meuUserNode?.plano || 'free'}
-                      mostrarAnuncio={false}
-                      onToast={showToast}
-                    />
-                  </div>
-                </div>
               )}
             </div>
           </div>
@@ -5542,66 +5426,6 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
                   {boostCheckoutLoading ? 'Criando...' : 'Impulsionar'}
                 </button>
               </div>
-            </div>
-          </motion.div>
-        </div>
-      ) : null}
-
-      {conclusaoPedido ? (
-        <div className="fixed inset-0 z-[100000] flex items-center justify-center bg-slate-950/80 backdrop-blur-md p-3 md:p-4">
-          <motion.div
-            initial={{ opacity: 0, y: 18, scale: 0.96 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            className="w-full max-w-lg rounded-[20px] border border-white/10 bg-[#07111f] p-3 text-white shadow-[0_28px_95px_rgba(0,0,0,0.62)] md:rounded-[30px] md:p-5 md:shadow-[0_30px_120px_rgba(0,0,0,0.65)]"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <div className="text-xs font-black uppercase tracking-[0.18em] text-emerald-300">
-                  Conclusão do serviço
-                </div>
-                <h2 className="mt-1 text-lg font-black md:text-2xl">Está tudo certo?</h2>
-                <p className="mt-1.5 text-xs leading-relaxed text-slate-300 md:mt-2 md:text-sm">
-                  Confirme somente depois que o combinado foi entregue. Depois disso você poderá avaliar quem fez o serviço.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setConclusaoPedido(null)}
-                className="grid h-9 w-9 place-items-center rounded-xl border border-white/10 bg-white/10 font-black hover:bg-white/15 md:h-11 md:w-11 md:rounded-2xl"
-                aria-label="Fechar"
-              >
-                ×
-              </button>
-            </div>
-
-            <div className="mt-3 rounded-2xl border border-white/10 bg-white/[0.04] p-3 md:mt-5 md:rounded-3xl md:p-4">
-              <div className="text-sm font-black text-white">{conclusaoPedido?.titulo || 'Serviço'}</div>
-              <div className="mt-1 text-xs text-slate-400">
-                {conclusaoPedido?.aceite?.nome ? `Feito por ${conclusaoPedido.aceite.nome}` : 'Aguardando dados de quem aceitou'}
-              </div>
-            </div>
-
-            <StatusFluxoServico pedido={conclusaoPedido} tone="dark" className="mt-3 md:mt-4" />
-
-            <div className="mt-3 grid gap-2 md:mt-5 md:gap-3">
-              <button
-                type="button"
-                disabled={serviçondoId === conclusaoPedido.id}
-                onClick={() => marcarConcluído(conclusaoPedido)}
-                className="w-full rounded-2xl bg-emerald-600 px-3 py-2.5 text-sm font-black text-white shadow-[0_14px_44px_rgba(16,185,129,0.2)] hover:bg-emerald-500 disabled:opacity-60 md:rounded-3xl md:px-4 md:py-4 md:text-base md:shadow-[0_18px_60px_rgba(16,185,129,0.24)]"
-              >
-                {serviçondoId === conclusaoPedido.id ? 'Confirmando...' : 'Confirmar serviço feito'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  abrirProblema(conclusaoPedido)
-                  setConclusaoPedido(null)
-                }}
-                className="w-full rounded-2xl border border-red-400/25 bg-red-500/12 px-3 py-2.5 text-sm font-black text-red-100 hover:bg-red-500/18 md:rounded-3xl md:px-4 md:py-4 md:text-base"
-              >
-                Problema com serviço
-              </button>
             </div>
           </motion.div>
         </div>
@@ -5707,52 +5531,69 @@ export default function Mapadinamico({ initialMode = 'corre', onBackToMode } = {
         />
       ) : null}
 
-      <GlobalProfileMenu
+      <AccountProfileMenu
         open={openProfileMenu}
         onClose={() => setOpenProfileMenu(false)}
-        nome={meuNome}
-        fotoURL={fotoURL}
-        avatarEmoji={avatarEmoji}
-        iniciais={minhasIniciais}
-        nota={Number(profissionalStats?.notaMedia || 0)}
-        avaliacoes={Number(profissionalStats?.avaliacoes || 0)}
-        emServico={tab === 'servico'}
-        clientePedidosCount={clientePedidosCount}
-        unreadInbox={unreadInbox}
-        problemasCount={problemasVisiveisCount}
-        onDados={() => abrirPerfilDrawer('dados')}
-        onEnderecos={() => abrirPerfilDrawer('enderecos')}
-        onHistorico={() => abrirPainelCliente('meusPedidos')}
-        onFavoritos={() => abrirRecursoEmBreve('Favoritos')}
-        onAvaliacoesCliente={() => abrirRecursoEmBreve('Avaliações como cliente')}
-        onPerfilProfissional={() => abrirPerfilDrawer('profissional', 'perfilProfissional')}
-        onPortfolio={() => abrirPerfilDrawer('profissional', 'portfolio')}
-        onAgenda={() => abrirAreaProfissional('agenda')}
-        onGanhos={() => abrirAreaProfissional('ganhos')}
-        onAvaliacoesRecebidas={() => abrirPerfilDrawer('profissional', 'avaliacoes')}
-        onConfiguracoes={() => abrirPerfilDrawer('config')}
-        onAjuda={() => abrirPerfilDrawer('ajuda')}
-      />
-
-      <PerfilDrawer
-        open={openPerfil}
-        onClose={() => setOpenPerfil(false)}
-        uid={meuId}
-        initialTab={perfilInitialTab}
-        initialProfSection={perfilInitialProfSection}
-      />
-
-      <ModalAgenda
-        open={!!agendaClienteUser}
-        profissional={agendaClienteUser}
-        servico={agendaClienteService}
-        onClose={() => {
-          setAgendaClienteUser(null)
-          setAgendaClienteService(null)
+        name={meuNome}
+        photo={fotoURL}
+        initials={minhasIniciais}
+        rating={Number(profissionalStats?.notaMedia || 0)}
+        reviewCount={Number(profissionalStats?.avaliacoes || 0)}
+        presence={isOnlineRecente(availabilityProfilesObj?.[meuId], availabilityNow) ? "Online" : ""}
+        counts={{ pedidos: clientePedidosCount, agenda: agendaPendentes }}
+        onNavigate={(key) => {
+          if (key === "pedidos") return abrirPainelCliente("meusPedidos");
+          if (key === "agenda" || key === "ganhos") return abrirAreaProfissional(key);
+          const isWork = ["perfilProfissional", "portfolio", "avaliacoes"].includes(key);
+          abrirPerfilDrawer(isWork ? "profissional" : key, isWork ? key : "", { returnToMenu: true });
         }}
       />
 
-      {modoApp === 'corre' && !openIA && !isMapOpen ? (
+      {openPerfil ? (
+        <PerfilDrawer
+          open
+          suspended={profileFromFavorites && Boolean(usuarioSelecionado || agendaClienteUser)}
+          onClose={() => {
+            setOpenPerfil(false);
+            if (profileReturnMenuRef.current && auth.currentUser?.uid === meuId) setOpenProfileMenu(true);
+            profileReturnMenuRef.current = false;
+          }}
+          uid={meuId}
+          initialTab={perfilInitialTab}
+          initialProfSection={perfilInitialProfSection}
+          professionalStats={profissionalStats}
+          onPickFavorite={(favorite) => {
+            abrirPerfilCliente(favorite, null, { loadedPublicProfile: true });
+          }}
+        />
+      ) : null}
+      {agendaClienteUser ? (
+        <ModalAgenda
+          key={meuId}
+          open
+          profissional={agendaClienteUser}
+          servico={agendaClienteService}
+          tipo={agendaClienteType}
+          initialLocation={directoryLocation?.owner === meuId && directoryLocation.professional === (agendaClienteUser.uid || agendaClienteUser.id)
+            ? directoryLocation.value : undefined}
+          onCreated={(request) => {
+            if (agendaClienteType === 'pedido_direto') {
+              if (profileFromFavorites) {
+                setOpenPerfil(false)
+                profileReturnMenuRef.current = false
+              }
+              setClientePainelBaixo('meusPedidos')
+            }
+            showToast({ type: 'success', title: 'Solicitação enviada', message: request.profissionalNome + ' recebeu sua solicitação.' })
+          }}
+          onClose={() => {
+            setAgendaClienteUser(null)
+            setAgendaClienteService(null)
+          }}
+        />
+      ) : null}
+
+      {modoApp === 'corre' && tab !== 'inbox' && !openIA && !isMapOpen ? (
         <button
           type="button"
           onClick={() => onBottomTab('disponivel')}

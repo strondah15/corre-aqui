@@ -3,7 +3,10 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CATEGORIES, categoryMatches, getCategoryById } from '@/constants/categories'
 import { getProfessionDisplayName, getProfessionSearchText, normalizeProfessionSearchText } from '@/constants/professions'
-import ListaProfissionais from './ListaProfissionais'
+import ListaProfissionais, { DirectoryModeSwitch } from './ListaProfissionais'
+import { useSessionViewCache } from '@/components/SessionViewContext'
+import { ListPanelSkeleton } from './LoadingSkeletons'
+import NotificationBadge from './NotificationBadge'
 import { buildProfessionalReputation } from '@/lib/professionalReputation'
 import { canAppearInPublicDirectory } from '@/lib/publicWorkProfile'
 
@@ -27,11 +30,17 @@ const safeUrl = (v) => {
   return ''
 }
 
+const photoValues = (value) => {
+  if (Array.isArray(value)) return value
+  if (value && typeof value === 'object') return Object.values(value)
+  return []
+}
+
 const normalizePortfolioFotos = (item = {}) => {
   const raw = [
-    ...(Array.isArray(item.fotos) ? item.fotos : []),
-    ...(Array.isArray(item.photos) ? item.photos : []),
-    ...(Array.isArray(item.imagens) ? item.imagens : []),
+    ...photoValues(item.fotos),
+    ...photoValues(item.photos),
+    ...photoValues(item.imagens),
     item.fotoURL,
     item.imageURL,
     item.imagemURL,
@@ -169,15 +178,36 @@ const isActivePortfolioService = (service) => {
 
 const providerHasPortfolio = (item) => normalizePortfolioEntries(item?.portfolio).some(isActivePortfolioService)
 
+const applyPublicPortfolioCatalog = (provider, publicPortfolio, publicPortfolioMeta) => {
+  if (!provider) return provider
+  const uid = safeStr(provider.uid || provider.id)
+  const metadata = publicPortfolioMeta?.[uid]
+  if (!uid || metadata?.resolved !== true) {
+    return Number(provider.portfolioSchemaVersion) === 2
+      ? { ...provider, portfolio: [], portfolioSource: 'canonical' }
+      : provider
+  }
+  const portfolio = normalizePortfolioEntries(publicPortfolio?.[uid]).filter(isActivePortfolioService)
+  const categories = Array.from(new Set([
+    ...(provider.profCategorias || []),
+    ...portfolio.map((service) => safeStr(service.categoriaId)).filter(Boolean),
+  ]))
+  return {
+    ...provider,
+    portfolio,
+    profCategorias: categories,
+    portfolioCatalogResolved: true,
+    portfolioSource: safeStr(metadata.source || 'none'),
+    portfolioSchemaVersion: Number(metadata.portfolioSchemaVersion || 0),
+  }
+}
+
 function ClienteMapBackdrop() {
   return (
     <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
       <div className="absolute inset-0 bg-[#f8fbff]" />
 
-      <div
-        className="absolute inset-0 bg-cover bg-center opacity-100"
-        style={{ backgroundImage: "url('/cliente-home-map-bg-v3.png')" }}
-      />
+      <div className="corre-map-backdrop absolute inset-0 bg-cover bg-center opacity-100" />
 
       <div className="absolute inset-0 bg-[radial-gradient(circle_at_18%_18%,rgba(255,255,255,.12),transparent_34%),linear-gradient(180deg,rgba(255,255,255,.12),rgba(255,255,255,.34)_78%,rgba(255,255,255,.72))]" />
     </div>
@@ -573,16 +603,19 @@ const normalizeProvider = (u) => {
   const correTransporte = safeStr(u?.correTransporte || corre?.transporte || '')
   const correDisponibilidade = safeStr(u?.correDisponibilidade || corre?.disponibilidade || '')
   const profExperiencia = safeStr(u?.profExperiencia || u?.profissional?.profExperiencia || u?.profissional?.experiencia || '')
-  const portfolio = normalizePortfolioEntries(
-    u?.portfolio,
-    u?.profPortfolio,
-    profile?.portfolio,
-    profile?.profPortfolio,
-    u?.profissional?.portfolio,
-    u?.profissional?.profPortfolio,
-    profile?.profissional?.portfolio,
-    profile?.profissional?.profPortfolio
-  ).filter(isActivePortfolioService)
+  const portfolioSchemaVersion = Number(u?.portfolioSchemaVersion || profile?.portfolioSchemaVersion || 0)
+  const portfolio = portfolioSchemaVersion === 2
+    ? []
+    : normalizePortfolioEntries(
+        u?.portfolio,
+        u?.profPortfolio,
+        profile?.portfolio,
+        profile?.profPortfolio,
+        u?.profissional?.portfolio,
+        u?.profissional?.profPortfolio,
+        profile?.profissional?.portfolio,
+        profile?.profissional?.profPortfolio
+      ).filter(isActivePortfolioService)
 
   return {
     uid,
@@ -616,6 +649,10 @@ const normalizeProvider = (u) => {
     correTransporte,
     correDisponibilidade,
     portfolio,
+    portfolioSchemaVersion,
+    portfolioSource: portfolioSchemaVersion === 2 ? 'canonical' : 'legacy',
+    bairro: safeStr(u?.bairro || profile?.bairro),
+    cidade: safeStr(u?.cidade || u?.city || profile?.cidade || profile?.city),
     regiao: correRegiao || profCidadeAtende,
     local: okLoc ? { lat, lng } : null,
     reputation: buildProfessionalReputation(u),
@@ -719,14 +756,25 @@ const PortfolioServiceCard = memo(function PortfolioServiceCard({ service, onAbr
     <article className="w-[210px] shrink-0 overflow-hidden rounded-[24px] border border-slate-100 bg-white shadow-[0_16px_36px_rgba(15,23,42,0.12)] md:w-[260px]">
       <button type="button" onClick={handleAbrir} className="block w-full text-left">
         <div
-          className="relative h-28 bg-gradient-to-br from-blue-50 via-cyan-50 to-yellow-50 bg-cover bg-center md:h-36"
-          style={service?.fotoURL ? { backgroundImage: `url(${JSON.stringify(service.fotoURL)})` } : undefined}
+          className="relative h-28 overflow-hidden bg-gradient-to-br from-blue-50 via-cyan-50 to-yellow-50 md:h-36"
         >
-          {!service?.fotoURL ? (
+          {service?.fotoURL ? (
+            // URLs públicas podem vir de Firebase, Cloudinary ou data URL; preserve o loader nativo.
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={service.fotoURL}
+              alt=""
+              width="520"
+              height="288"
+              loading="lazy"
+              decoding="async"
+              className="absolute inset-0 h-full w-full object-cover"
+            />
+          ) : (
             <div className="grid h-full place-items-center text-4xl">
               {categoria?.emoji || '⚡'}
             </div>
-          ) : null}
+          )}
           <div className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-slate-950/58 to-transparent" />
           {service?.urgente ? (
             <span className="absolute left-2 top-2 rounded-full bg-[#ffd91a] px-2.5 py-1 text-[10px] font-black uppercase tracking-[0.1em] text-blue-950 shadow-sm">
@@ -760,11 +808,11 @@ const PortfolioServiceCard = memo(function PortfolioServiceCard({ service, onAbr
           </div>
 
           <div className="mt-3 flex items-center gap-2">
-            <div
-              className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-slate-950 bg-cover bg-center text-[10px] font-black text-white"
-              style={service?.providerFoto ? { backgroundImage: `url(${JSON.stringify(service.providerFoto)})` } : undefined}
-            >
-              {service?.providerFoto ? <span className="sr-only">{service.providerName}</span> : service?.providerName?.slice(0, 2).toUpperCase()}
+            <div className="relative grid h-8 w-8 shrink-0 place-items-center overflow-hidden rounded-full bg-slate-950 text-[10px] font-black text-white">
+              {service?.providerFoto ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={service.providerFoto} alt="" width="32" height="32" loading="lazy" decoding="async" className="absolute inset-0 h-full w-full object-cover" />
+              ) : service?.providerName?.slice(0, 2).toUpperCase()}
             </div>
             <div className="min-w-0">
               <div className="truncate text-xs font-black text-slate-800">{service?.providerName}</div>
@@ -805,10 +853,6 @@ const ProviderMiniCard = memo(function ProviderMiniCard({ item, modo, onAbrirPer
     : (isSpecificProfessionLabel(professionTitle) ? professionTitle : safeStr(item?.profResumo) || 'Serviço profissional')
   const regiao = safeStr(item?.correRegiao || item?.profCidadeAtende || item?.regiao) || 'Perto de você'
   const preco = safeStr(item?.profPrecoBase || item?.correPreco || item?.precoBase) || 'A combinar'
-  const avatarStyle = useMemo(
-    () => (item?.fotoURL ? { backgroundImage: `url("${item.fotoURL}")` } : undefined),
-    [item]
-  )
   const temPortfolio = useMemo(() => providerHasPortfolio(item), [item])
   const handleAbrir = useCallback(() => onAbrirPerfil?.(item), [item, onAbrirPerfil])
   const handleAgendar = useCallback(() => onAgendar?.(item), [item, onAgendar])
@@ -822,10 +866,15 @@ const ProviderMiniCard = memo(function ProviderMiniCard({ item, modo, onAbrirPer
       >
         <div className="relative grid h-28 place-items-center bg-gradient-to-br from-amber-50 via-cyan-50 to-emerald-50 md:h-36">
           {item?.fotoURL ? (
-            <div
-              aria-label={nome}
-              className="h-16 w-16 rounded-[24px] bg-cover bg-center ring-4 ring-white shadow-[0_10px_24px_rgba(15,23,42,0.16)] md:h-20 md:w-20 md:rounded-[28px]"
-              style={avatarStyle}
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={item.fotoURL}
+              alt=""
+              width="80"
+              height="80"
+              loading="lazy"
+              decoding="async"
+              className="h-16 w-16 rounded-[24px] object-cover ring-4 ring-white shadow-[0_10px_24px_rgba(15,23,42,0.16)] md:h-20 md:w-20 md:rounded-[28px]"
             />
           ) : (
             <div className="grid h-16 w-16 place-items-center rounded-[24px] bg-slate-950 text-lg font-black text-white ring-4 ring-white shadow-[0_10px_24px_rgba(15,23,42,0.16)] md:h-20 md:w-20 md:rounded-[28px] md:text-xl">
@@ -882,21 +931,57 @@ const ProviderMiniCard = memo(function ProviderMiniCard({ item, modo, onAbrirPer
   )
 })
 
-export default function ClienteHome({
+const ClienteHome = memo(function ClienteHome({
+  currentUid = '',
   meuNome = 'Anônimo',
   onCriarPedido,
   onIrAoVivo,
   onAbrirNotificacoes,
+  notificacoesCount = 0,
   onlineUsers = [],
+  onlineLoading = false,
+  onlineError = '',
   registeredUsers = [],
+  profilesLoading = false,
   publicPortfolio = {},
+  publicPortfolioMeta = {},
+  portfolioLoading = false,
+  portfolioError = '',
   onAbrirPerfil,
   onAgendar,
   onBackToMode,
 }) {
-  const [modo, setModo] = useState('corre') // corre | profissional
-  const [catId, setCatId] = useState('')
-  const [busca, setBusca] = useState('')
+  const viewCache = useSessionViewCache()
+  const controlsCacheKey = currentUid ? 'directory-controls:' + currentUid : ''
+  const [controlsState, setControlsState] = useState(null)
+  const savedControls = controlsCacheKey ? viewCache?.get(controlsCacheKey) : null
+  const { modo = 'corre', catId = '', busca = '' } = (
+    controlsState?.uid === currentUid ? controlsState.value : savedControls
+  ) || {}
+
+  function updateControls(field, value) {
+    setControlsState((previous) => ({
+      uid: currentUid,
+      value: {
+        ...(previous?.uid === currentUid ? previous.value : { modo, catId, busca }),
+        [field]: value,
+      },
+    }))
+  }
+
+  const setBusca = (value) => updateControls('busca', value)
+  const setModo = (value) => updateControls('modo', value)
+  const setCatId = (value) => updateControls('catId', value)
+  useEffect(() => {
+    if (controlsCacheKey && controlsState?.uid === currentUid) {
+      viewCache?.set(controlsCacheKey, controlsState.value, 10 * 60_000)
+    }
+  }, [viewCache, controlsCacheKey, currentUid, controlsState])
+  function showSearchResults(event) {
+    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+    if (busca.trim()) document.getElementById('profissionais-corres')?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+    else onCriarPedido?.()
+  }
   const [mostrarBuscaFlutuante, setMostrarBuscaFlutuante] = useState(false)
   const buscaTopoRef = useRef(null)
 
@@ -915,16 +1000,24 @@ export default function ClienteHome({
   const onlineProviders = useMemo(() => {
     const list = Array.isArray(onlineUsers) ? onlineUsers : []
     return list
-      .map((item) => normalizeProvider({ ...item, online: true }))
+      .map((item) => applyPublicPortfolioCatalog(
+        normalizeProvider({ ...item, online: true }),
+        publicPortfolio,
+        publicPortfolioMeta,
+      ))
       .filter((provider) => provider && canAppearInPublicDirectory(provider))
-  }, [onlineUsers])
+  }, [onlineUsers, publicPortfolio, publicPortfolioMeta])
 
   const registeredProviders = useMemo(() => {
     const list = Array.isArray(registeredUsers) ? registeredUsers : []
     return list
-      .map((item) => normalizeProvider({ ...item, online: false }))
+      .map((item) => applyPublicPortfolioCatalog(
+        normalizeProvider({ ...item, online: false }),
+        publicPortfolio,
+        publicPortfolioMeta,
+      ))
       .filter((provider) => provider && canAppearInPublicDirectory(provider))
-  }, [registeredUsers])
+  }, [registeredUsers, publicPortfolio, publicPortfolioMeta])
 
   const publicProviderBaseByUid = useMemo(() => {
     const byUid = new Map()
@@ -964,9 +1057,9 @@ export default function ClienteHome({
       })
     })
     return Array.from(byUid.values())
-      .map(normalizeProvider)
+      .map((provider) => applyPublicPortfolioCatalog(provider, publicPortfolio, publicPortfolioMeta))
       .filter((provider) => provider && canAppearInPublicDirectory(provider))
-  }, [publicPortfolio, publicProviderBaseByUid])
+  }, [publicPortfolio, publicPortfolioMeta, publicProviderBaseByUid])
 
   const providers = useMemo(() => {
     const byUid = new Map()
@@ -992,8 +1085,10 @@ export default function ClienteHome({
       })
     })
 
-    return Array.from(byUid.values()).filter((provider) => canAppearInPublicDirectory(provider))
-  }, [onlineProviders, registeredProviders, portfolioProviders])
+    return Array.from(byUid.values())
+      .map((provider) => applyPublicPortfolioCatalog(provider, publicPortfolio, publicPortfolioMeta))
+      .filter((provider) => canAppearInPublicDirectory(provider))
+  }, [onlineProviders, portfolioProviders, publicPortfolio, publicPortfolioMeta, registeredProviders])
 
   const allFilteredProviders = useMemo(() => {
     const t = normalizeProfessionSearchText(busca)
@@ -1072,6 +1167,7 @@ export default function ClienteHome({
     if (typeof window === 'undefined') return undefined
 
     let ticking = false
+    let frame = 0
     const updateFloatingSearch = () => {
       const y = window.scrollY || document.documentElement.scrollTop || 0
       const isMobile = window.innerWidth < 768
@@ -1086,7 +1182,8 @@ export default function ClienteHome({
     const onScrollOrResize = () => {
       if (ticking) return
       ticking = true
-      window.requestAnimationFrame(() => {
+      frame = window.requestAnimationFrame(() => {
+        frame = 0
         updateFloatingSearch()
         ticking = false
       })
@@ -1095,6 +1192,7 @@ export default function ClienteHome({
     window.addEventListener('scroll', onScrollOrResize, { passive: true })
     window.addEventListener('resize', onScrollOrResize)
     return () => {
+      if (frame) window.cancelAnimationFrame(frame)
       window.removeEventListener('scroll', onScrollOrResize)
       window.removeEventListener('resize', onScrollOrResize)
     }
@@ -1109,7 +1207,11 @@ export default function ClienteHome({
           <input
             value={busca}
             onChange={(e) => setBusca(e.target.value)}
-            placeholder={modo === 'corre' ? 'buscar corre perto' : 'buscar profissional'}
+            onKeyDown={showSearchResults}
+            enterKeyHint="search"
+            aria-label="Buscar profissionais e serviços"
+            maxLength={80}
+            placeholder="Buscar profissional ou serviço"
             className="min-w-0 flex-1 bg-transparent font-black text-slate-800 outline-none placeholder:text-slate-500"
           />
           {busca ? (
@@ -1190,11 +1292,14 @@ export default function ClienteHome({
             </button>
             <button
               type="button"
+              data-notification-bell
               onClick={() => onAbrirNotificacoes?.()}
               className="relative grid h-[38px] w-[38px] place-items-center rounded-[14px] bg-white text-blue-700 shadow-[0_12px_24px_rgba(37,99,235,0.11)] min-[390px]:h-[42px] min-[390px]:w-[42px] md:h-24 md:w-24 md:rounded-[28px]"
               title="Notificações"
+              aria-label="Notificações"
             >
               <BellMiniIcon className="h-[19px] w-[19px] min-[390px]:h-[21px] min-[390px]:w-[21px] md:h-10 md:w-10" />
+              <NotificationBadge count={notificacoesCount} floating />
             </button>
           </div>
         </div>
@@ -1204,10 +1309,11 @@ export default function ClienteHome({
           <input
             value={busca}
             onChange={(e) => setBusca(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !busca.trim()) onCriarPedido?.()
-            }}
-            placeholder="buscar ajuda rápida"
+            onKeyDown={showSearchResults}
+            enterKeyHint="search"
+            aria-label="Buscar profissionais e serviços"
+            maxLength={80}
+            placeholder="Buscar profissional ou serviço"
             className="min-w-0 flex-1 bg-transparent font-black text-slate-700 outline-none placeholder:text-slate-500"
           />
         </label>
@@ -1268,8 +1374,8 @@ export default function ClienteHome({
           >
             <StatCardArt type="corre" />
             <div className="relative text-[10px] font-black uppercase tracking-[0.1em] text-amber-600 md:text-xs">Corres</div>
-            <div className="relative mt-1.5 text-[28px] font-black leading-none text-blue-950 md:text-4xl">{providerCounts.corre}</div>
-            <div className="relative mt-0.5 text-xs font-bold text-blue-950 md:text-sm">cadastrados</div>
+            <div className="relative mt-1.5 text-[28px] font-black leading-none text-blue-950 md:text-4xl">{profilesLoading ? '…' : providerCounts.corre}</div>
+            <div className="relative mt-0.5 text-xs font-bold text-blue-950 md:text-sm">na vitrine</div>
           </button>
           <button
             type="button"
@@ -1281,8 +1387,8 @@ export default function ClienteHome({
           >
             <StatCardArt type="profissional" />
             <div className="relative text-[10px] font-black uppercase tracking-[0.1em] text-blue-600 md:text-xs">Profissionais</div>
-            <div className="relative mt-1.5 text-[28px] font-black leading-none text-blue-950 md:text-4xl">{providerCounts.profissional}</div>
-            <div className="relative mt-0.5 text-xs font-bold text-blue-950 md:text-sm">com ficha</div>
+            <div className="relative mt-1.5 text-[28px] font-black leading-none text-blue-950 md:text-4xl">{profilesLoading ? '…' : providerCounts.profissional}</div>
+            <div className="relative mt-0.5 text-xs font-bold text-blue-950 md:text-sm">na vitrine</div>
           </button>
         </div>
 
@@ -1301,38 +1407,56 @@ export default function ClienteHome({
             </button>
           </div>
 
-          <div className="mt-3 flex gap-3 overflow-x-auto pb-2 pl-0.5 [-ms-overflow-style:none] [scrollbar-width:none] md:gap-4 [&::-webkit-scrollbar]:hidden">
-            {onlinePreviewProviders.map((item) => (
-              <ProviderMiniCard
-                key={item.uid}
-                item={item}
-                modo={item.isCorre && (!item.isProfissional || modo === 'corre') ? 'corre' : 'profissional'}
-                onAbrirPerfil={onAbrirPerfil}
-                onAgendar={onAgendar}
-              />
-            ))}
-            {!onlineList.length ? (
-              <div className="w-full rounded-[22px] bg-slate-50 p-4 text-sm font-bold text-slate-500">
-                Ningu&eacute;m online agora. Veja os perfis cadastrados abaixo.
-              </div>
-            ) : null}
-          </div>
+          {onlineError ? (
+            <div role="alert" className="mt-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-bold text-amber-800">
+              {onlineError}
+            </div>
+          ) : null}
+
+          {onlineLoading && !onlineList.length ? (
+            <ListPanelSkeleton label="Carregando profissionais online" rows={2} showHeader={false} className="mt-3" />
+          ) : (
+            <div className="mt-3 flex gap-3 overflow-x-auto pb-2 pl-0.5 [-ms-overflow-style:none] [scrollbar-width:none] md:gap-4 [&::-webkit-scrollbar]:hidden">
+              {onlinePreviewProviders.map((item) => (
+                <ProviderMiniCard
+                  key={item.uid}
+                  item={item}
+                  modo={item.isCorre && (!item.isProfissional || modo === 'corre') ? 'corre' : 'profissional'}
+                  onAbrirPerfil={onAbrirPerfil}
+                  onAgendar={onAgendar}
+                />
+              ))}
+              {!onlineList.length ? (
+                <div className="w-full rounded-[22px] bg-slate-50 p-4 text-sm font-bold text-slate-500">
+                  Ningu&eacute;m online agora. Veja os perfis cadastrados abaixo.
+                </div>
+              ) : null}
+            </div>
+          )}
         </section>
 
-        {portfolioServices.length ? (
-          <section data-tutorial="portfolio" className="mt-7 md:mt-10">
-            <div className="flex items-end justify-between gap-3">
-              <div>
-                <h2 className="text-2xl font-black leading-none text-slate-950 md:text-4xl">Serviços do portfólio</h2>
-                <p className="mt-1 text-sm font-semibold text-slate-400">
-                  Trabalhos com fotos, preço e descrição cadastrados pelos perfis.
-                </p>
-              </div>
-              <span className="shrink-0 rounded-full bg-[#ffd91a] px-3 py-1.5 text-[11px] font-black text-blue-950">
-                {portfolioServices.length}
-              </span>
+        <section data-tutorial="portfolio" className="mt-7 md:mt-10">
+          <div className="flex items-end justify-between gap-3">
+            <div>
+              <h2 className="text-2xl font-black leading-none text-slate-950 md:text-4xl">Serviços do portfólio</h2>
+              <p className="mt-1 text-sm font-semibold text-slate-400">
+                Trabalhos com fotos, preço e descrição cadastrados pelos perfis.
+              </p>
             </div>
+            <span className="shrink-0 rounded-full bg-[#ffd91a] px-3 py-1.5 text-[11px] font-black text-blue-950">
+              {portfolioLoading ? '…' : portfolioServices.length}
+            </span>
+          </div>
 
+          {portfolioError ? (
+            <div role="alert" className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-bold text-amber-800">
+              {portfolioError}
+            </div>
+          ) : null}
+
+          {portfolioLoading && !portfolioServices.length ? (
+            <ListPanelSkeleton label="Carregando portfólios" rows={2} showHeader={false} className="mt-4" />
+          ) : portfolioServices.length ? (
             <div className="mt-4 flex gap-3 overflow-x-auto pb-2 pl-0.5 [-ms-overflow-style:none] [scrollbar-width:none] md:gap-4 [&::-webkit-scrollbar]:hidden">
               {portfolioServices.map((service) => (
                 <PortfolioServiceCard
@@ -1343,52 +1467,27 @@ export default function ClienteHome({
                 />
               ))}
             </div>
-          </section>
-        ) : null}
+          ) : !portfolioError ? (
+            <div className="mt-4 rounded-[22px] border border-dashed border-slate-200 bg-slate-50 px-4 py-5 text-sm font-bold text-slate-500">
+              Os serviços com portfólio aparecerão aqui.
+            </div>
+          ) : null}
+        </section>
 
-        <section id="profissionais-corres" data-tutorial="profissionais" className="mt-6 scroll-mt-24 md:mt-10">
-          <div className="mb-3 flex items-center justify-between gap-3">
-            <div>
-              <h2 className="text-2xl font-black leading-none text-slate-950 md:text-4xl">Profissionais e Corres</h2>
-              <p className="mt-1 text-sm font-semibold text-slate-400">Explore pessoas cadastradas na sua regi&atilde;o.</p>
+        <section id="profissionais-corres" aria-labelledby="profissionais-corres-titulo" data-tutorial="profissionais" className="mt-7 scroll-mt-24 md:mt-10">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+            <div className="flex min-w-0 flex-[1_1_13rem] gap-2.5">
+              <span aria-hidden="true" className="my-0.5 w-1 shrink-0 rounded-full bg-[#ffd11c]" />
+              <div className="min-w-0">
+                <h2 id="profissionais-corres-titulo" className="text-[clamp(1.2rem,4.4vw,1.75rem)] leading-tight font-extrabold tracking-tight text-slate-950">Profissionais e Corres</h2>
+                <p className="mt-0.5 text-[13px] leading-snug font-medium text-slate-500 min-[480px]:text-sm">Encontre quem resolve perto de você.</p>
+              </div>
             </div>
-            <div className="grid grid-cols-2 rounded-full bg-slate-100 p-1">
-              <button
-                type="button"
-                onClick={() => setModo('corre')}
-                className={[
-                  'rounded-full px-3 py-1.5 text-xs font-black',
-                  modo === 'corre' ? 'bg-slate-950 text-white' : 'text-slate-500',
-                ].join(' ')}
-              >
-                Corre
-              </button>
-              <button
-                type="button"
-                onClick={() => setModo('profissional')}
-                className={[
-                  'rounded-full px-3 py-1.5 text-xs font-black',
-                  modo === 'profissional' ? 'bg-slate-950 text-white' : 'text-slate-500',
-                ].join(' ')}
-              >
-                Pro
-              </button>
-            </div>
+            <div className="ml-auto"><DirectoryModeSwitch mode={modo} onChange={setModo} /></div>
           </div>
 
-          <div className="overflow-hidden rounded-[24px] bg-slate-950 p-1.5 md:rounded-[30px] md:p-2">
-            <ListaProfissionais
-              mode={modo}
-              categoriaId={catId}
-              search={busca}
-              limit={200}
-              itemsSource={providers}
-              onAbrirPerfil={onAbrirPerfil}
-              onAgendar={onAgendar}
-              showHeader={false}
-              compact
-            />
-          </div>
+          <ListaProfissionais key={currentUid} viewerUid={currentUid} mode={modo} onModeChange={setModo}
+            categoriaId={catId} search={busca} onAbrirPerfil={onAbrirPerfil} />
         </section>
       </div>
     </div>
@@ -1418,11 +1517,12 @@ export default function ClienteHome({
 
           <button
             type="button"
-            onClick={() => onAbrirPerfil?.()}
-            className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl border border-white/10 bg-white/[0.08] text-base font-black text-white transition hover:bg-white/[0.12] active:scale-[0.98] md:h-11 md:w-11"
-            title="Notificações e perfil"
+            onClick={() => onAbrirNotificacoes?.()}
+            className="relative grid h-10 w-10 shrink-0 place-items-center rounded-2xl border border-slate-200 bg-white text-blue-800 transition hover:bg-blue-50 active:scale-[0.98] md:h-11 md:w-11"
+            title="Notificações"
           >
-            🔔
+            <BellMiniIcon className="size-5" />
+            <NotificationBadge count={notificacoesCount} floating />
           </button>
         </div>
 
@@ -1536,15 +1636,13 @@ export default function ClienteHome({
 
         <div className="p-0 bg-transparent">
           <ListaProfissionais
+            key={currentUid}
+            viewerUid={currentUid}
             mode={modo}
+            onModeChange={setModo}
             categoriaId={catId}
             search={busca}
-            limit={200}
-            itemsSource={providers}
             onAbrirPerfil={onAbrirPerfil}
-            onAgendar={onAgendar}
-            showHeader={false}
-            compact
           />
         </div>
       </div>
@@ -1552,5 +1650,6 @@ export default function ClienteHome({
     ) : null}
     </>
   )
+})
 
-}
+export default ClienteHome

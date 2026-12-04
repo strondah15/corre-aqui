@@ -120,7 +120,7 @@ export default function SplashScreen({ exiting = false, status = 'Conectando per
       `}</style>
 
       <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(135deg,#65b5ff_0%,#eaf7ff_34%,#edfafa_66%,#ffe45d_100%)]" />
-      <div className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-[0.20]" style={{ backgroundImage: "url('/cliente-home-map-bg-v3.png')" }} />
+      <div className="corre-map-backdrop pointer-events-none absolute inset-0 bg-cover bg-center opacity-[0.20]" />
       <div className="pointer-events-none absolute -left-28 -top-32 h-[28rem] w-[28rem] rounded-[42%_58%_62%_38%] bg-blue-500/55" />
       <div className="pointer-events-none absolute -left-32 -bottom-36 h-[22rem] w-[30rem] rounded-[58%_42%_34%_66%] bg-cyan-400/42" />
       <div className="corre-splash-orbit pointer-events-none absolute -right-24 top-12 h-80 w-80 rounded-[42%_58%_38%_62%] bg-yellow-200/35" />
@@ -141,7 +141,7 @@ export default function SplashScreen({ exiting = false, status = 'Conectando per
                 <div className="corre-splash-pin-aura pointer-events-none absolute inset-[9%]" aria-hidden="true" />
 
                 <Image
-                  src="/pin_vazio.png"
+                  src="/pin_vazio.webp"
                   width={460}
                   height={640}
                   alt=""
@@ -153,7 +153,7 @@ export default function SplashScreen({ exiting = false, status = 'Conectando per
 
                 <div className="corre-splash-runner absolute left-[35.8%] top-[6.6%] w-[45%]">
                   <Image
-                    src="/boneco_correndo.png"
+                    src="/boneco_correndo.webp"
                     width={420}
                     height={500}
                     alt=""

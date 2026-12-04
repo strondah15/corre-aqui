@@ -6,6 +6,7 @@ import { onAuthStateChanged } from 'firebase/auth'
 import { limitToLast, onValue, query, ref, update } from '@/lib/firebaseDebug'
 import { auth, database } from '@/lib/firebase'
 import LogoCorreAqui from '@/components/LogoCorreAqui'
+import AdminSupportInbox from '@/components/AdminSupportInbox'
 
 const STATUS = [
   { id: 'aberto', label: 'Aberto', tone: 'bg-amber-100 text-amber-800 border-amber-200' },
@@ -385,6 +386,8 @@ export default function AdminModeracao() {
             ))}
           </div>
         </header>
+
+        <AdminSupportInbox key={authUser.uid} uid={authUser.uid} />
 
         <section className="mt-4 grid gap-4 lg:grid-cols-[430px_1fr]">
           <div className="overflow-hidden rounded-[28px] border border-white/10 bg-white/[0.965] text-slate-950 shadow-[0_24px_80px_rgba(0,0,0,0.24)]">
