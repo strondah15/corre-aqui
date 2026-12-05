@@ -36,7 +36,7 @@ const rules = JSON.parse(
 for (const method of ['GET', 'POST', 'PATCH', 'DELETE']) {
   assert.match(routeSource, new RegExp(`export async function ${method}\\(request\\)`))
 }
-assert.match(routeSource, /verifyIdToken\(idToken\)/)
+assert.match(routeSource, /verifyIdToken\(idToken, true\)/)
 assert.match(routeSource, /structuredError[\s\S]*retryable:[\s\S]*details:/)
 assert.match(routeSource, /Cache-Control': 'private, no-store'/)
 assert.match(routeSource, /createProfessionalService/)

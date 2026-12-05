@@ -33,7 +33,7 @@ async function requireAuthenticatedUser(request) {
   }
 
   try {
-    return await getFirebaseAdminAuth().verifyIdToken(idToken)
+    return await getFirebaseAdminAuth().verifyIdToken(idToken, true)
   } catch {
     const error = new Error('invalid_auth_token')
     error.status = 401

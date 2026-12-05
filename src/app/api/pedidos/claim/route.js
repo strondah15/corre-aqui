@@ -74,7 +74,7 @@ export async function POST(request) {
 
     let decoded
     try {
-      decoded = await getFirebaseAdminAuth().verifyIdToken(idToken)
+      decoded = await getFirebaseAdminAuth().verifyIdToken(idToken, true)
     } catch {
       return jsonError('Sessão expirada.', 401)
     }

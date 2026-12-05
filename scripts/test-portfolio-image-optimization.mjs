@@ -497,7 +497,7 @@ assert.match(portfolioClientSource, /professional_service_request_aborted/, 'cli
 
 assert.match(componentSource, /uploadProfilePhotoToImgBB\(file, \{/, 'foto de perfil continua no pipeline anterior')
 assert.doesNotMatch(chatSource, /professionalServices|uploadPortfolioPhotoToImgBB/, 'Chat permanece fora do Portfólio 2.0')
-assert.match(uploadRouteSource, /verifyIdToken\(idToken\)/, 'endpoint de imagem continua autenticado')
+assert.match(uploadRouteSource, /verifyIdToken\(idToken, true\)/, 'endpoint de imagem continua autenticado')
 assert.match(uploadRouteSource, /decoded\.uid[^\n]+!== uid/, 'endpoint de imagem mantém ownership do UID')
 assert.match(uploadRouteSource, /api\.imgbb\.com\/1\/upload/, 'provider permanece ImgBB')
 assert.match(uploadRouteSource, /AbortController/, 'endpoint limita espera do provider')

@@ -267,7 +267,7 @@ export async function POST(request) {
     }
     let decoded
     try {
-      decoded = await adminAuth.verifyIdToken(idToken)
+      decoded = await adminAuth.verifyIdToken(idToken, true)
     } catch {
       return json({ ok: false, error: 'invalid_auth_token' }, { status: 401 })
     }

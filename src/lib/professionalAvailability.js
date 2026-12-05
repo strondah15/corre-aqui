@@ -223,4 +223,5 @@ export const WORK_REQUEST_MESSAGES = {
   work_hours_closed: 'O profissional está fora do horário de atendimento. Consulte a agenda para solicitar outro horário.',
   professional_agenda_closed: 'A agenda está fechada para novas solicitações.',
   professional_work_paused: 'Este profissional pausou os atendimentos imediatos. Confira a agenda para solicitar outro horário.',
+  professional_account_unavailable: 'Este perfil está indisponível para novas solicitações.',
 }

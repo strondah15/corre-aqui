@@ -52,7 +52,7 @@ export async function POST(request) {
 
   let decoded
   try {
-    decoded = await getFirebaseAdminAuth().verifyIdToken(idToken)
+    decoded = await getFirebaseAdminAuth().verifyIdToken(idToken, true)
   } catch {
     return jsonError('invalid_auth_token', 401, 'Sessao expirada. Entre novamente.')
   }

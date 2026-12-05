@@ -227,7 +227,7 @@ const [routeSource, senderSource, privateRequestsSource, chatSource, mapSource] 
   readFile(new URL('../src/components/ChatMensagens.jsx', import.meta.url), 'utf8'),
   readFile(new URL('../src/components/Mapadinamico.jsx', import.meta.url), 'utf8'),
 ])
-assert.ok(routeSource.indexOf('verifyIdToken(idToken)') < routeSource.indexOf('request.json()'), 'autenticação antecede o corpo')
+assert.ok(routeSource.indexOf('verifyIdToken(idToken, true)') >= 0 && routeSource.indexOf('verifyIdToken(idToken, true)') < routeSource.indexOf('request.json()'), 'autenticação antecede o corpo')
 assert.ok(
   routeSource.indexOf('notification_request_rate_limited') < routeSource.indexOf('request.json()'),
   'limite global por usuário antecede parsing e consultas do evento',

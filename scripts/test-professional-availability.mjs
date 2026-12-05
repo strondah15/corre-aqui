@@ -93,6 +93,13 @@ test('somente dados de atendimento autorizados entram no contrato, com legado co
   await assert.rejects(() => validateNewProfessionalWorkRequest({ ...input, mode: 'remote', type: 'pedido_direto' }), { code: 'work_hours_closed' })
   await assert.rejects(() => validateNewProfessionalWorkRequest({ ...input, profile: { profissional: { agendaAberta: false } }, mode: 'remote' }), { code: 'professional_agenda_closed' })
   assert.equal(await validateNewProfessionalWorkRequest({ ...input, providerUid: 'legacy', mode: undefined, appointment: {} }), undefined)
+  for (const type of ['agendamento', 'pedido_direto']) {
+    const readCount = reads.length
+    await assert.rejects(() => validateNewProfessionalWorkRequest({ ...input, type, profile: { profileStatus: 'suspended' } }), {
+      code: 'professional_account_unavailable',
+    })
+    assert.equal(reads.length, readCount, 'perfil suspenso é recusado antes das consultas de agenda e endereço')
+  }
   const projection = publicWorkAvailability(values.get('professionalWorkPreferences/provider'))
   assert.equal(projection.area.regionLabel, 'Nova Iguaçu · RJ')
   assert.equal(projection.area.hasReference, true)

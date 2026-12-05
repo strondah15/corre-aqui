@@ -49,7 +49,7 @@ export async function POST(request) {
   try {
     const adminAuth = getFirebaseAdminAuth()
     db = getFirebaseAdminDatabase()
-    decoded = await adminAuth.verifyIdToken(idToken)
+    decoded = await adminAuth.verifyIdToken(idToken, true)
   } catch {
     return NextResponse.json({ ok: false, error: 'invalid_auth_token' }, { status: 401 })
   }

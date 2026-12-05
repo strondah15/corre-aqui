@@ -90,7 +90,7 @@ const [routeSource, policySource] = await Promise.all([
   readFile(new URL('../src/app/api/chatgpt/route.js', import.meta.url), 'utf8'),
   readFile(new URL('../src/lib/aiUsagePolicy.js', import.meta.url), 'utf8'),
 ])
-assert.ok(routeSource.indexOf('verifyIdToken(idToken)') < routeSource.indexOf('req.json()'), 'token é validado antes do corpo')
+assert.ok(routeSource.indexOf('verifyIdToken(idToken, true)') >= 0 && routeSource.indexOf('verifyIdToken(idToken, true)') < routeSource.indexOf('req.json()'), 'token é validado antes do corpo')
 assert.ok(routeSource.indexOf('reserveAiUsage') < routeSource.indexOf("fetch('https://api.openai.com"), 'quota é reservada antes da chamada cobrada')
 assert.match(routeSource, /AbortController/)
 assert.match(routeSource, /AI_USAGE_LIMITS\.requestTimeoutMs/)

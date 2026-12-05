@@ -43,8 +43,9 @@ const mocks = {
     export const isFirebaseAdminConfigured = () => true
     export const getFirebaseAdminDatabase = () => state.database
     export const getFirebaseAdminAuth = () => ({
-      async verifyIdToken(token) {
+      async verifyIdToken(token, checkRevoked) {
         if (!/^test-token-[A-D]$/.test(token)) throw new Error('invalid test token')
+        if (checkRevoked === true && state.suspendedUid === token.at(-1)) throw new Error('auth/user-disabled')
         return { uid: token.at(-1) }
       },
     })
@@ -87,6 +88,7 @@ function reset(record = initial) {
   state.calls = []
   state.beforeTransaction = null
   state.denyProfessionalAccess = false
+  state.suspendedUid = null
 }
 
 async function call(handler, uid, body) {
@@ -102,6 +104,12 @@ try {
   const { POST: respond } = await import('../src/app/api/private-requests/respond/route.js')
   const { POST: transition } = await import('../src/app/api/private-requests/transition/route.js')
   const travel = { expectedStatus: 'em_andamento', nextStatus: 'a_caminho' }
+  reset()
+  state.suspendedUid = 'B'
+  assert.equal((await call(respond, 'B', { decision: 'accept' })).status, 401)
+  assert.equal((await call(transition, 'B', travel)).status, 401)
+  assert.deepEqual(state.calls, [], 'o backend rejeita a sessão suspensa antes de ler ou gravar o atendimento')
+
   reset(null)
   const deniedResponse = await call(respond, 'C', { decision: 'accept' })
   const deniedTransition = await call(transition, 'C', travel)

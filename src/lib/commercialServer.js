@@ -118,7 +118,7 @@ export async function getAuthenticatedIdentity(request) {
     throw error
   }
 
-  const decoded = await getFirebaseAdminAuth().verifyIdToken(idToken)
+  const decoded = await getFirebaseAdminAuth().verifyIdToken(idToken, true)
   return {
     uid: decoded.uid,
     email: safeText(decoded.email).toLowerCase(),

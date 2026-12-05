@@ -717,7 +717,7 @@ const [
 ])
 const rules = JSON.parse(rulesSource).rules
 
-assert.ok(routeSource.indexOf('verifyIdToken(idToken)') < routeSource.indexOf('request.json()'))
+assert.ok(routeSource.indexOf('verifyIdToken(idToken, true)') >= 0 && routeSource.indexOf('verifyIdToken(idToken, true)') < routeSource.indexOf('request.json()'))
 assert.match(routeSource, /bodyKeys\.length !== 1/)
 assert.match(routeSource, /bodyKeys\[0\] !== 'pedidoId'/)
 assert.match(routeSource, /ATTENDANCE_GAMIFICATION_ENABLED/)

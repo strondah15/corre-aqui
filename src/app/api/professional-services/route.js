@@ -77,7 +77,7 @@ async function authenticatedUid(request) {
   const idToken = authorization.startsWith('Bearer ') ? authorization.slice(7).trim() : ''
   if (!idToken) throw new ProfessionalServiceServerError('professional_service_auth_required', 401)
   try {
-    const decoded = await getFirebaseAdminAuth().verifyIdToken(idToken)
+    const decoded = await getFirebaseAdminAuth().verifyIdToken(idToken, true)
     return decoded.uid
   } catch {
     throw new ProfessionalServiceServerError('professional_service_auth_invalid', 401)

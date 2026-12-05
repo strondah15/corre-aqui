@@ -7,7 +7,7 @@ export async function authenticateAttendancePricing(request) {
   if (!token) throw new AttendanceNegotiationError('missing_auth_token', 401)
   if (!isFirebaseAdminConfigured()) throw new AttendanceNegotiationError('firebase_admin_not_configured', 503)
 
-  const identity = await getFirebaseAdminAuth().verifyIdToken(token).catch(() => null)
+  const identity = await getFirebaseAdminAuth().verifyIdToken(token, true).catch(() => null)
   if (!identity?.uid) throw new AttendanceNegotiationError('invalid_auth_token', 401)
   return { uid: identity.uid, database: getFirebaseAdminDatabase() }
 }

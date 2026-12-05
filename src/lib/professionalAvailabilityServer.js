@@ -116,6 +116,10 @@ async function resolveProfessionalBase(database, uid, value) {
 }
 
 export async function validateNewProfessionalWorkRequest({ database, clientUid, profile, providerUid, type, service, mode, serviceLocation, appointment, now = Date.now() }) {
+  const profileStatus = String(profile?.profileStatus || profile?.publicStatus || profile?.status || '').trim().toLowerCase()
+  if (['suspended', 'suspenso', 'blocked', 'bloqueado', 'deleted', 'deletado'].includes(profileStatus) || profile?.accountSuspended === true) {
+    throw new WorkAvailabilityError('professional_account_unavailable', 409)
+  }
   const record = await readProfessionalWorkPreferences(database, providerUid)
   const agendaOpen = (profile?.agendaAberta ?? profile?.profissional?.agendaAberta) !== false
   const schedule = projectSchedule(record)

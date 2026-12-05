@@ -132,7 +132,7 @@ const [routeSource, pushClientSource, registerSource, settingsSource, sendSource
   readFile(new URL('../database.rules.json', import.meta.url), 'utf8'),
 ])
 
-assert.match(routeSource, /verifyIdToken\(idToken\)/)
+assert.match(routeSource, /verifyIdToken\(idToken, true\)/)
 assert.ok(routeSource.indexOf('authenticatedUid(request)') < routeSource.indexOf('request.json()'))
 assert.doesNotMatch(routeSource, /body\.(uid|userId)/, 'a API deriva UID apenas do token autenticado')
 assert.match(routeSource, /bodyKeysAre\(body, \['token', 'device'\]/)

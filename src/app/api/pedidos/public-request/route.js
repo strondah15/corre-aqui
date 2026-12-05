@@ -35,7 +35,7 @@ async function authenticate(request) {
   }
 
   try {
-    return await getFirebaseAdminAuth().verifyIdToken(idToken)
+    return await getFirebaseAdminAuth().verifyIdToken(idToken, true)
   } catch {
     const error = new Error('Sessão expirada.')
     error.status = 401

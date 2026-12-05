@@ -210,7 +210,7 @@ export async function GET(request) {
 
   try {
     const adminAuth = getFirebaseAdminAuth()
-    const decodedToken = await adminAuth.verifyIdToken(idToken)
+    const decodedToken = await adminAuth.verifyIdToken(idToken, true)
     const database = getFirebaseAdminDatabase()
 
     const snapshot = await database
