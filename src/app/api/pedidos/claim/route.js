@@ -7,6 +7,9 @@ import { acceptsImmediateWork } from '@/lib/accountPreferences'
 import { WORK_REQUEST_MESSAGES } from '@/lib/professionalAvailability'
 import { professionalCoverageArea, readProfessionalWorkPreferences } from '@/lib/professionalAvailabilityServer'
 import { assessPublicOrderWorkArea, publicOrderPosition } from '@/lib/serviceGeography'
+import { getPublicCategoryIdsForMode } from '@/lib/publicWorkProfile'
+import { resolveLegacyAccountState } from '@/lib/legacyAccountState'
+import { openOrderWorkBlock, WORK_MODALITY_MESSAGES } from '@/lib/workModalities'
 
 export const runtime = 'nodejs'
 
@@ -24,6 +27,7 @@ function displayName(account, decoded) {
 }
 
 function claimError(reason) {
+  if (WORK_MODALITY_MESSAGES[reason]) return WORK_MODALITY_MESSAGES[reason]
   if (WORK_REQUEST_MESSAGES[reason]) return WORK_REQUEST_MESSAGES[reason]
   if (reason === 'already_accepted') return 'Esse pedido já foi aceito por outro profissional.'
   if (reason === 'own_request') return 'Você não pode aceitar o próprio pedido.'
@@ -90,14 +94,17 @@ export async function POST(request) {
     } catch (subscriptionError) {
       return jsonError('Assine o plano trimestral para aceitar novos pedidos.', subscriptionError?.status || 402, 'professional_subscription_required')
     }
-    const [pedidoSnapshot, publicSnapshot, privateRequestSnapshot, accountSnapshot, workPreferences] = await Promise.all([
+    const [pedidoSnapshot, publicSnapshot, privateRequestSnapshot, accountSnapshot, workPreferences, profileSnapshot] = await Promise.all([
       database.ref('pedidos/' + pedidoId).get(),
       database.ref('publicRequests/' + pedidoId).get(),
       database.ref('privateRequests/' + pedidoId).get(),
       database.ref('users/' + uid).get(),
       readProfessionalWorkPreferences(database, uid),
+      database.ref('publicProfiles/' + uid).get(),
     ])
-    if (!acceptsImmediateWork(accountSnapshot.val())) {
+    const account = accountSnapshot.val() || {}
+    const profile = profileSnapshot.val() || {}
+    if (!acceptsImmediateWork(account)) {
       return jsonError('Novos atendimentos estão pausados. Retome a disponibilidade em Configurações.', 409, 'professional_work_paused')
     }
     const pedido = pedidoSnapshot.val()
@@ -112,14 +119,20 @@ export async function POST(request) {
     if (lastDiagnostic.abortReason) {
       return jsonError(claimError(lastDiagnostic.abortReason), 409, lastDiagnostic.abortReason)
     }
+    const provider = {
+      ...resolveLegacyAccountState({ uid, sources: [account, profile] }),
+      professionalCategories: getPublicCategoryIdsForMode(profile, 'profissional', account),
+    }
+    const workReason = openOrderWorkBlock(pedido, provider)
+    if (workReason) return jsonError(claimError(workReason), 409, workReason)
     const area = professionalCoverageArea(workPreferences)
     const areaReason = assessPublicOrderWorkArea(area, publicOrderPosition(pedido))
     if (areaReason) return jsonError(claimError(areaReason), 409, areaReason)
 
     const now = Date.now()
-    const actorName = displayName(accountSnapshot.val(), decoded)
+    const actorName = displayName(account, decoded)
     const result = await database.ref('pedidos/' + pedidoId).transaction((current) => {
-      if (current && assessPublicOrderWorkArea(area, publicOrderPosition(current))) return undefined
+      if (current && (openOrderWorkBlock(current, provider) || assessPublicOrderWorkArea(area, publicOrderPosition(current)))) return undefined
       return buildAuthoritativeClaimTransactionValue({
         pedido: current,
         pedidoId,
@@ -143,7 +156,8 @@ export async function POST(request) {
         privateRequest,
       })
       if (!lastDiagnostic.abortReason) {
-        const reason = assessPublicOrderWorkArea(area, publicOrderPosition(claimedPedido)) || 'claim_conflict'
+        const reason = openOrderWorkBlock(claimedPedido, provider)
+          || assessPublicOrderWorkArea(area, publicOrderPosition(claimedPedido)) || 'claim_conflict'
         lastDiagnostic.abortReason = reason
         lastDiagnostic.reason = reason
       }

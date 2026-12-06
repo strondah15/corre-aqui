@@ -7,6 +7,8 @@ import { NEGOTIATION_VERSION } from '@/lib/attendancePricing'
 import { WORK_REQUEST_MESSAGES } from '@/lib/professionalAvailability'
 import { resolveServiceLocation } from '@/lib/professionalAvailabilityServer'
 import { publicOrderPosition } from '@/lib/serviceGeography'
+import { classifyOrderWork, WORK_MODALITY_MESSAGES } from '@/lib/workModalities'
+import { getCategoryById } from '@/constants/categories'
 import {
   canCreateClientOrder,
   getClientSubscriptionStatus,
@@ -30,20 +32,20 @@ function safeNumber(value) {
   return Number.isFinite(number) ? number : null
 }
 
-function orderPayload({ input, id, uid, name, now, local }) {
+function orderPayload({ input, id, uid, name, now, local, routing }) {
   const titulo = limitedText(input?.titulo || '(sem título)', 100) || '(sem título)'
   const descricao = limitedText(input?.descricao, 500)
   return {
     id,
     tipo: limitedText(input?.tipo || 'pedido', 80).toLowerCase(),
-    modoPedido: limitedText(input?.modoPedido || 'geral', 100),
+    modoPedido: routing.mode,
     titulo,
     descricao,
     destino: limitedText(input?.destino, 160),
     forma: limitedText(input?.forma, 80).toLowerCase(),
     valor: safeNumber(input?.valor),
-    categoriaId: limitedText(input?.categoriaId || 'servicos_gerais', 100),
-    categoriaLabel: limitedText(input?.categoriaLabel || 'Serviços gerais', 100),
+    categoriaId: routing.category.id,
+    categoriaLabel: routing.category.label,
     status: 'aberto',
     atendimento: { negociacao: { versao: NEGOTIATION_VERSION, revisao: 0 } },
     local,
@@ -89,8 +91,19 @@ export async function POST(request) {
         message: 'Contratações diretas e agendamentos devem usar o fluxo protegido de contratação.',
       }, { status: 400, headers })
     }
-    const database = getCommercialDatabase()
     const input = body?.order || {}
+    const category = getCategoryById(limitedText(input.categoriaId, 100)) || getCategoryById('servicos_gerais')
+    const routing = classifyOrderWork({
+      categoriaId: category.id,
+      modoPedido: input.modoPedido,
+      titulo: limitedText(input.titulo, 100),
+      descricao: limitedText(input.descricao, 500),
+    })
+    if (routing.requiresQualification) {
+      const reason = 'work_qualification_unavailable'
+      return NextResponse.json({ ok: false, error: reason, message: WORK_MODALITY_MESSAGES[reason] }, { status: 409, headers })
+    }
+    const database = getCommercialDatabase()
     const selectedLocation = Object.hasOwn(input, 'serviceLocation')
     const local = selectedLocation ? await resolveServiceLocation(database, uid, input.serviceLocation) : publicOrderPosition(input)
     if (selectedLocation && !local) {
@@ -142,7 +155,7 @@ export async function POST(request) {
 
     const id = database.ref('pedidos').push().key
     const name = safeText(account?.profile?.nome || account?.nome || account?.displayName || 'Cliente')
-    const payload = orderPayload({ input, id, uid, name, now, local })
+    const payload = orderPayload({ input, id, uid, name, now, local, routing })
     const publication = buildPublicRequest(payload)
     const stamp = createPublicationStamp({ pedido: payload, pedidoId: id, now })
     payload.publicacao = stamp

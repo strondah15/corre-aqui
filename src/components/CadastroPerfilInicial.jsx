@@ -7,6 +7,7 @@ import {
   salvarCadastroPerfil,
   TIPOS_CONTA,
 } from '@/lib/perfilCadastro'
+import { WORK_MODALITY_TONES } from './WorkModalityBadge'
 
 function Field({ label, children, hint }) {
   return (
@@ -165,10 +166,11 @@ export default function CadastroPerfilInicial({
                       key={tipo.id}
                       type="button"
                       onClick={() => setCampo('tipoConta', tipo.id)}
+                      aria-pressed={active}
                       className={[
                         'min-h-[72px] rounded-xl border p-2 text-left transition active:scale-[0.98] sm:min-h-[112px] sm:rounded-[22px] sm:p-4',
                         active
-                          ? 'border-blue-300 bg-blue-50 shadow-[0_18px_48px_rgba(37,99,235,0.12)]'
+                          ? 'border-blue-300 ' + (WORK_MODALITY_TONES[tipo.id] || 'bg-blue-50')
                           : 'border-blue-100 bg-white hover:bg-blue-50',
                       ].join(' ')}
                     >
@@ -183,7 +185,7 @@ export default function CadastroPerfilInicial({
                           OK
                         </span>
                       </div>
-                      <p className="mt-1 hidden text-xs leading-relaxed text-slate-600 sm:block">{tipo.subtitulo}</p>
+                      <p className="mt-1 text-[11px] leading-snug text-slate-700 sm:text-xs">{tipo.subtitulo}</p>
                     </button>
                   )
                 })}

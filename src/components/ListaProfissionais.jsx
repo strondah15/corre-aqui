@@ -7,6 +7,7 @@ import { PROFESSIONAL_SEARCH_GROUPS, sortProfessionalSearchResults } from '@/lib
 import { AccountIcon } from './AccountNavigation'
 import ServiceLocationPicker from './ServiceLocationPicker'
 import { useSessionViewCache } from '@/components/SessionViewContext'
+import { WORK_MODALITIES } from '@/lib/workModalities'
 
 const endpoint = '/api/professional-search'
 const previewSize = 4
@@ -21,11 +22,11 @@ function DirectoryChevron() {
 }
 
 export function DirectoryModeSwitch({ mode, onChange }) {
-  return <div role="group" aria-label="Tipo de perfil" className="inline-grid shrink-0 grid-cols-2 rounded-full bg-blue-50 p-0.5">
-    {[['corre', 'Corre'], ['profissional', 'Pro']].map(([value, label]) => <button key={value} type="button"
+  return <div role="group" aria-label="Tipo de perfil" className="inline-grid shrink-0 grid-flow-col rounded-full bg-slate-100 p-0.5">
+    {Object.entries(WORK_MODALITIES).map(([value, { label }]) => <button key={value} type="button"
       aria-pressed={mode === value} onClick={() => onChange(value)}
-      className={'min-h-10 rounded-full px-4 text-[13px] font-bold focus-visible:outline-2 focus-visible:outline-blue-700 sm:px-5 sm:text-sm ' +
-        (mode === value ? 'bg-[#073be4] text-white' : 'text-slate-600 hover:bg-blue-100')}>{label}</button>)}
+      className={'min-h-11 rounded-full px-3 text-[13px] font-bold focus-visible:outline-2 focus-visible:outline-blue-700 sm:px-5 sm:text-sm ' +
+        (mode !== value ? 'text-slate-600 hover:bg-white' : value === 'corre' ? 'bg-[#ffd91a] text-amber-950' : 'bg-[#073be4] text-white')}>{label}</button>)}
   </div>
 }
 
@@ -189,13 +190,14 @@ export default function ListaProfissionais({ viewerUid, mode, categoriaId, searc
             : !results.length ? 'Nenhum profissional encontrado com esses filtros.' : ''
   const handleOpen = (item, trigger) => {
     if (!onAbrirPerfil) return
+    const profile = { ...item, directoryWorkMode: mode }
     const panel = dialog.current
-    if (!panel?.open) return onAbrirPerfil(item, location)
+    if (!panel?.open) return onAbrirPerfil(profile, location)
 
     const navigation = { scrollTop: panel.scrollTop }
     suspendedDirectory.current = navigation
     panel.close()
-    onAbrirPerfil(item, location, {
+    onAbrirPerfil(profile, location, {
       directoryReturn: {
         resume() {
           if (suspendedDirectory.current !== navigation || dialog.current !== panel) return
@@ -234,7 +236,9 @@ export default function ListaProfissionais({ viewerUid, mode, categoriaId, searc
     {feedback}
     <DirectoryRows items={results.slice(0, previewSize)} onOpen={handleOpen} location={location} now={now} />
     {!results.length ? next : null}
-    {results.length > 0 || current?.cursor || (discovering && viewerUid) ? <button type="button" onClick={openDirectory} className={'w-full justify-center py-2.5 ' + textButton}>Ver todos os profissionais <DirectoryChevron /></button> : null}
+    {results.length > 0 || current?.cursor || (discovering && viewerUid) ? <button type="button" onClick={openDirectory} className={'w-full justify-center py-2.5 ' + textButton}>
+      {mode === 'corre' ? 'Ver todos os Corres' : 'Ver todos os profissionais'} <DirectoryChevron />
+    </button> : null}
     <dialog ref={dialog} aria-label="Profissionais e Corres" className="fixed inset-0 m-auto max-h-[85dvh] w-[calc(100%-1rem)] max-w-2xl overflow-y-auto overscroll-contain rounded-2xl bg-white px-3 text-slate-950 shadow-2xl backdrop:bg-slate-900/40 sm:px-5"
       onClose={() => {
         if (!suspendedDirectory.current && !dialog.current?.open) setFullDirectory(false)

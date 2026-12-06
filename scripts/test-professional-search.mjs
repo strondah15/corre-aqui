@@ -148,6 +148,30 @@ test('modo, privacidade do perfil, nome, especialidade, categoria e catálogo at
   assert.ok(!database.reads.includes('publicPortfolio/provider'))
 })
 
+test('quem atua nas duas modalidades aparece com as especialidades e os serviços de cada uma', async () => {
+  const database = mockDatabase({
+    publicProfiles: {
+      both: makeProfile('both', {
+        isCorre: true, isProfissional: true, profileType: 'both',
+        correTitulo: 'Entregador', correCategorias: ['entregas'],
+        profTitulo: 'Especialista em marcenaria', profCategorias: ['casa'],
+      }),
+    },
+    'professionalServices/both': {
+      delivery: canonical('delivery', { categoriaId: 'entregas', categoriaNome: 'Entregas', nome: 'Levar encomendas', descricao: '' }),
+      repair: canonical('repair', { nome: 'Reparo de fechadura', descricao: '' }),
+    },
+  })
+  const corre = await search(database, { mode: 'corre', query: 'encomendas' })
+  assert.equal(corre.results[0].specialty, 'Entregador')
+  assert.equal(corre.results[0].matchedService.id, 'delivery')
+  assert.deepEqual((await search(database, { mode: 'corre', query: 'fechadura' })).results, [])
+  const pro = await search(database, { mode: 'profissional', query: 'fechadura' })
+  assert.equal(pro.results[0].specialty, 'Especialista em marcenaria')
+  assert.equal(pro.results[0].matchedService.id, 'repair')
+  assert.deepEqual((await search(database, { mode: 'profissional', categoryId: 'entregas' })).results, [])
+})
+
 test('páginas sem correspondências mantêm cursor, preservam resultados seguintes e não repetem perfis', async () => {
   const profiles = Object.fromEntries(Array.from({ length: 43 }, (_, index) => {
     const uid = 'person' + String(index).padStart(2, '0')

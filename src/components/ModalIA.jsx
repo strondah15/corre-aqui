@@ -6,7 +6,9 @@ import { CATEGORIES, getCategoryById } from '@/constants/categories'
 import { showCorreAquiTipOnce } from '@/components/tutorial/TutorialProvider'
 import { createAuthorizedClientOrder } from '@/lib/clientOrders'
 import { CONTEXTUAL_TIP_IDS } from '@/lib/tutorial/contextualTipsConfig'
+import { classifyOrderWork, WORK_MODALITY_MESSAGES } from '@/lib/workModalities'
 import ServiceLocationPicker from './ServiceLocationPicker'
+import WorkModalityBadge from './WorkModalityBadge'
 
 const DRAFT_KEY = 'correAqui:novoPedido:draft:v1'
 
@@ -17,8 +19,8 @@ const quickSuggestions = [
   { label: 'Montagem', icon: 'briefcase', text: 'Preciso montar um móvel. Trago detalhes pelo chat.', categoriaId: 'casa', valor: '' },
   { label: 'Pintura', icon: 'roller', text: 'Preciso de pintura ou retoque em parede.', categoriaId: 'casa', valor: '' },
   { label: 'Encanamento', icon: 'faucet', text: 'Preciso resolver um problema de encanamento.', categoriaId: 'reparos', valor: '' },
-  { label: 'Instalações', icon: 'bulb', text: 'Preciso de uma instalação simples em casa.', categoriaId: 'reparos', valor: '' },
-  { label: 'Outros', icon: 'dots', text: 'Preciso de ajuda com um serviço perto de mim.', categoriaId: 'servicos_gerais', valor: '' },
+  { label: 'Entregar pacote', icon: 'briefcase', text: 'Preciso levar um pacote até outro bairro.', categoriaId: 'entregas', valor: '' },
+  { label: 'Fazer compras', icon: 'dots', text: 'Preciso de ajuda para fazer compras no mercado.', categoriaId: 'compras', valor: '' },
 ]
 
 function parseValor(texto) {
@@ -224,6 +226,9 @@ export default function ModalIA({ open, onClose, meuNome: meuNomeProp, meuId: me
   const tituloFinal = (tituloManual.trim() || guessTitulo(mensagem) || 'Pedido rápido').slice(0, 80)
   const tipoPreview = guessTipo(mensagem)
   const mensagemLimpa = mensagem.trim()
+  const detalhes = [prazo ? 'Prazo: ' + prazo : '', materiais ? 'Materiais/detalhes: ' + materiais : ''].filter(Boolean)
+  const descricaoPedido = [mensagemLimpa, ...detalhes].filter(Boolean).join('\n\n')
+  const workRouting = classifyOrderWork({ categoriaId, titulo: tituloFinal, descricao: descricaoPedido.slice(0, 500) })
 
   const sugestoesTexto = useMemo(() => {
     const label = String(categoria?.label || 'serviços gerais').toLowerCase()
@@ -262,16 +267,11 @@ export default function ModalIA({ open, onClose, meuNome: meuNomeProp, meuId: me
       throw new Error('A sessão mudou. Entre novamente antes de publicar o pedido.')
     }
 
-    const detalhes = [
-      prazo ? `Prazo: ${prazo}` : '',
-      materiais ? `Materiais/detalhes: ${materiais}` : '',
-    ].filter(Boolean)
-
     const draftPayload = {
       tipo: tipoPreview,
-      modoPedido: 'geral',
+      modoPedido: workRouting.mode,
       titulo: tituloFinal,
-      descricao: [mensagemLimpa, ...detalhes].filter(Boolean).join('\n\n'),
+      descricao: descricaoPedido,
       valor: valorFinal != null ? Number(valorFinal) : null,
       categoriaId: String(categoriaId || 'servicos_gerais'),
       categoriaLabel: categoria?.label || 'Serviços gerais',
@@ -444,13 +444,23 @@ export default function ModalIA({ open, onClose, meuNome: meuNomeProp, meuId: me
                 className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
                 aria-label="Categoria do pedido"
               >
-                {CATEGORIES.map((cat) => (
-                  <option key={cat.id} value={cat.id}>
-                    {cat.emoji} {cat.label}
-                  </option>
+                {[['corre', 'Corre · Tarefas do dia a dia'], ['profissional', 'Profissional · Serviços especializados'], ['geral', 'Corre ou Profissional']].map(([mode, label]) => (
+                  <optgroup key={mode} label={label}>
+                    {CATEGORIES.filter((cat) => (cat.workMode || 'geral') === mode).map((cat) => (
+                      <option key={cat.id} value={cat.id}>{cat.label}</option>
+                    ))}
+                  </optgroup>
                 ))}
               </select>
             </label>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-600" data-order-recipient>
+              <span>Seu pedido é para</span>
+              <WorkModalityBadge mode={workRouting.mode} />
+              {workRouting.category?.id !== categoria?.id ? <span>· {workRouting.category?.label}</span> : null}
+            </div>
+            {workRouting.requiresQualification ? <p role="status" className="mt-2 text-xs font-semibold text-rose-800">
+              {WORK_MODALITY_MESSAGES.work_qualification_unavailable}
+            </p> : null}
           </section>
 
           <section className="mt-3 md:mt-5">
@@ -526,13 +536,13 @@ export default function ModalIA({ open, onClose, meuNome: meuNomeProp, meuId: me
 
           <div className="mt-3 md:mt-5">
             <ServiceLocationPicker uid={meuId} value={serviceLocation} onChange={setServiceLocation} label="Endereço do pedido (opcional)" />
-            <p className="text-xs text-slate-600">Use o local do serviço para priorizar o pedido para profissionais que atendem essa região.</p>
+            <p className="text-xs text-slate-600">Use o local do serviço para encontrar quem atende nessa região.</p>
           </div>
 
           <section className="mt-3 rounded-[15px] border border-blue-100 bg-blue-50/65 p-3 md:mt-5 md:rounded-[18px] md:p-4">
             <h3 className="text-sm font-black text-blue-700 md:text-base">Prévia do seu pedido</h3>
             <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs font-black text-blue-950 md:mt-3 md:gap-2 md:text-sm">
-              <span className="rounded-[11px] bg-white/75 px-2.5 py-1.5 md:rounded-[13px] md:px-3 md:py-2">{categoria?.emoji || '⚡'} {categoria?.label || 'Serviços gerais'}</span>
+              <span className="rounded-[11px] bg-white/75 px-2.5 py-1.5 md:rounded-[13px] md:px-3 md:py-2">{workRouting.category?.label || categoria?.label || 'Serviços gerais'}</span>
               <span className="text-slate-400">•</span>
               <span className="rounded-[11px] bg-white/75 px-2.5 py-1.5 md:rounded-[13px] md:px-3 md:py-2">R$ {valorFinal != null ? Number(valorFinal).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : 'A combinar'}</span>
               <span className="text-slate-400">•</span>
@@ -543,7 +553,7 @@ export default function ModalIA({ open, onClose, meuNome: meuNomeProp, meuId: me
           <button
             type="button"
             onClick={publicarPedido}
-            disabled={loading || !mensagemLimpa}
+            disabled={loading || !mensagemLimpa || workRouting.requiresQualification}
             className="mt-3 flex min-h-12 w-full items-center justify-center gap-2 rounded-[16px] bg-blue-600 px-4 text-base font-black text-white shadow-[0_14px_28px_rgba(37,99,235,0.26)] transition hover:bg-blue-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 md:mt-5 md:min-h-14 md:gap-3 md:rounded-[18px] md:text-lg md:shadow-[0_16px_34px_rgba(37,99,235,0.28)]"
           >
             <span>✈</span>

@@ -30,7 +30,7 @@ test('pausa e agenda escrevem apenas suas próprias opções, sem alterar presen
   assert.throws(() => updates('agendaAberta', false, {}, null), /professional_profile_missing/)
   const claim = await readFile(new URL('../src/app/api/pedidos/claim/route.js', import.meta.url), 'utf8')
   const create = await readFile(new URL('../src/app/api/private-requests/create/route.js', import.meta.url), 'utf8')
-  assert.match(claim, /!acceptsImmediateWork\(accountSnapshot.val\(\)\)/)
+  assert.match(claim, /const account = accountSnapshot\.val\(\) \|\| \{\}[\s\S]*!acceptsImmediateWork\(account\)/)
   assert.match(create, /tipo === 'agendamento' \? null : database.ref\(`users\/\$\{profissionalId\}\/settings\/work\/acceptNewServices`\)/)
 })
 

@@ -30,6 +30,8 @@ import { resolveLegacyAccountState } from '@/lib/legacyAccountState'
 import { LIST_RETURN_FLAG, savedListReturnMode } from '@/lib/chatNavigation'
 import { normalizeAppMode, readAppModePreference, rememberAppModePreference } from '@/lib/appMode'
 import { activateProfessionalTrial } from '@/lib/subscriptionClient'
+import { WORK_MODALITIES } from '@/lib/workModalities'
+import WorkModalityBadge, { WORK_MODALITY_TONES } from './WorkModalityBadge'
 
 const Mapadinamico = dynamic(() => import('@/components/Mapadinamico'), { loading: ClientHomeSkeleton })
 const PerfilDrawer = dynamic(() => import('@/components/PerfilDrawer'), { loading: ProfileDrawerSkeleton })
@@ -43,9 +45,8 @@ const modes = {
   },
   corre: {
     title: 'Quero trabalhar',
-    description: 'Aceite pedidos e aumente sua renda no seu tempo.',
+    description: 'Resolva tarefas do dia a dia ou ofereça serviços especializados.',
     accent: 'orange',
-    tags: ['Aceite pedidos', 'Ganhe no seu tempo'],
   },
 }
 
@@ -153,16 +154,16 @@ function ModeCard({ id, mode, selected, onSelect, tutorialTarget }) {
         <span className={[
           'mb-1 w-fit rounded-full px-1.5 py-0.5 text-[10px] font-black uppercase tracking-[0.08em] sm:mb-1.5 sm:px-2 sm:text-[9px] sm:tracking-[0.12em]',
           isClient ? 'bg-violet-50 text-violet-700' : 'bg-orange-50 text-orange-700',
-        ].join(' ')}>{isClient ? 'Cliente' : 'Corre / Pro'}</span>
+        ].join(' ')}>{isClient ? 'Cliente' : 'Área de trabalho'}</span>
         <h2 className="min-h-[40px] text-[19px] font-black leading-[1.08] tracking-tight text-[#102451] dark:text-white sm:min-h-0 sm:text-xl">{mode.title}</h2>
         <p className="mt-1 line-clamp-3 max-w-none overflow-hidden text-[11px] font-semibold leading-[1.3] text-slate-600 dark:text-slate-300 min-[390px]:text-[12px] sm:max-w-[240px] sm:text-xs sm:leading-relaxed">{mode.description}</p>
         <div className="mt-auto flex min-h-[18px] flex-wrap gap-1 pt-2 sm:mt-3 sm:pt-0">
-          {mode.tags.map((tag) => (
+          {isClient ? mode.tags.map((tag) => (
             <span key={tag} className={[
               'rounded-full px-1.5 py-0.5 text-[10px] font-black leading-tight sm:px-2 sm:py-1 sm:text-[9px]',
               isClient ? 'bg-violet-50 text-violet-700' : 'bg-orange-50 text-orange-700',
             ].join(' ')}>{tag}</span>
-          ))}
+          )) : Object.keys(WORK_MODALITIES).map((workMode) => <WorkModalityBadge key={workMode} mode={workMode} />)}
         </div>
       </div>
     </motion.button>
@@ -382,12 +383,14 @@ function ProfessionPicker({ form, onChange }) {
   }
 
   return (
-    <section className="sm:col-span-2 rounded-[24px] border border-blue-100 bg-blue-50/45 p-3 sm:p-4">
+    <section className="min-w-0 rounded-[24px] border border-blue-100 bg-blue-50/45 p-3 sm:col-span-2 sm:p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <span className="text-[11px] font-black uppercase tracking-[0.14em] text-blue-700">O que voce faz?</span>
+          <span className="text-[11px] font-black uppercase tracking-[0.14em] text-blue-700">O que você faz?</span>
           <p className="mt-1 text-xs font-semibold text-slate-500">
-            Escolha uma area ou busque sua profissao. Ex.: eletricista, designer 3D, manicure.
+            {form.profileType === PUBLIC_WORK_PROFILE_TYPES.CORRE
+              ? 'Ex.: fazer compras, entregar encomendas ou ajudar com uma mudança.'
+              : 'Ex.: encanamento, design ou informática.'}
           </p>
         </div>
         {selectedCategory ? (
@@ -423,7 +426,7 @@ function ProfessionPicker({ form, onChange }) {
 
       <div className="relative mt-3">
         <label htmlFor="quick-work-profession-search" className="mb-1 block text-[11px] font-black uppercase tracking-[0.12em] text-slate-600">
-          Busque sua profissão ou serviço
+          Busque sua atividade ou especialidade
         </label>
         <div className="relative">
           <span className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-blue-600">⌕</span>
@@ -567,6 +570,9 @@ function ProfessionPicker({ form, onChange }) {
           ) : (
             <>Categoria principal: {selectedCategory.emoji} {selectedCategory.label}</>
           )}
+          {form.profileType === PUBLIC_WORK_PROFILE_TYPES.CORRE && selectedCategory.workMode === 'profissional' ? (
+            <p className="mt-1 font-semibold">Escolha Profissional para receber pedidos desta categoria.</p>
+          ) : null}
         </div>
       ) : null}
     </section>
@@ -704,10 +710,10 @@ function QuickWorkProfileSetup({ uid, authUser, accountData, publicProfile, onBa
       >
         <div className="flex items-start justify-between gap-3">
           <div>
-            <div className="text-[11px] font-black uppercase tracking-[0.18em] text-blue-700">Perfil publico de trabalho</div>
-            <h1 className="mt-2 text-2xl font-black leading-tight sm:text-4xl">Complete seu cadastro Corre/Pro</h1>
+            <div className="text-[11px] font-black uppercase tracking-[0.18em] text-blue-700">Perfil público de trabalho</div>
+            <h1 className="mt-2 text-2xl font-black leading-tight sm:text-4xl">Monte seu perfil de trabalho</h1>
             <p className="mt-2 max-w-xl text-sm font-semibold leading-relaxed text-slate-600">
-              So aparece para clientes quem cria este perfil publico. Sua conta Google continua separada e protegida.
+              Crie sua ficha para mostrar sua atividade e a região onde atende.
             </p>
           </div>
           <button
@@ -726,9 +732,31 @@ function QuickWorkProfileSetup({ uid, authUser, accountData, publicProfile, onBa
           </div>
         ) : null}
 
-        <div className="mt-5 grid gap-3 sm:grid-cols-2">
+        <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <fieldset className="min-w-0 sm:col-span-2">
+            <legend className="text-sm font-bold text-blue-950">Como você quer atuar?</legend>
+            <div className="mt-2 grid grid-cols-1 gap-2 min-[380px]:grid-cols-2">
+              {Object.entries(WORK_MODALITIES).map(([key, modality]) => {
+                const value = key === 'corre' ? PUBLIC_WORK_PROFILE_TYPES.CORRE : PUBLIC_WORK_PROFILE_TYPES.PROFESSIONAL
+                return (
+                  <label key={key} className={'flex h-full cursor-pointer items-start gap-2 rounded-xl border px-3 py-2.5 ' +
+                    WORK_MODALITY_TONES[key] + (form.profileType === value ? ' border-current' : ' border-transparent')}>
+                    <input type="radio" name="work-profile-type" value={value} checked={form.profileType === value}
+                      onChange={() => updateField('profileType', value)} className={'mt-1 size-4 shrink-0 ' + (key === 'corre' ? 'accent-amber-700' : 'accent-blue-700')} />
+                    <span className="min-w-0">
+                      <strong className="block text-sm">{modality.label}</strong>
+                      <span className="block text-xs font-semibold">{modality.tagline}</span>
+                      <span className="mt-1 block text-xs text-slate-700">{modality.examples}</span>
+                    </span>
+                  </label>
+                )
+              })}
+            </div>
+            <p className="mt-2 text-xs text-slate-600">Você pode ativar as duas modalidades depois, no Perfil.</p>
+          </fieldset>
+
           <label className="block">
-            <span className="text-[11px] font-black uppercase tracking-[0.14em] text-slate-500">Nome profissional</span>
+            <span className="text-[11px] font-black uppercase tracking-[0.14em] text-slate-500">Nome no perfil</span>
             <input
               value={form.nome}
               onChange={(event) => updateField('nome', event.target.value)}
@@ -739,32 +767,20 @@ function QuickWorkProfileSetup({ uid, authUser, accountData, publicProfile, onBa
           </label>
 
           <label className="block">
-            <span className="text-[11px] font-black uppercase tracking-[0.14em] text-slate-500">Como voce vai trabalhar?</span>
-            <select
-              value={form.profileType}
-              onChange={(event) => updateField('profileType', event.target.value)}
-              className="mt-1 h-12 w-full rounded-2xl border border-blue-100 bg-white px-4 text-sm font-bold outline-none focus:border-blue-300 focus:ring-4 focus:ring-blue-400/15"
-            >
-              <option value={PUBLIC_WORK_PROFILE_TYPES.CORRE}>Corre rapido</option>
-              <option value={PUBLIC_WORK_PROFILE_TYPES.PROFESSIONAL}>Profissional</option>
-            </select>
-          </label>
-
-          <ProfessionPicker form={form} onChange={updateFields} />
-
-          <label className="block">
-            <span className="text-[11px] font-black uppercase tracking-[0.14em] text-slate-500">Cidade / regiao</span>
+            <span className="text-[11px] font-black uppercase tracking-[0.14em] text-slate-500">Cidade ou região</span>
             <input
               value={form.cidade}
               onChange={(event) => updateField('cidade', event.target.value)}
               className="mt-1 h-12 w-full rounded-2xl border border-blue-100 bg-white px-4 text-sm font-bold outline-none focus:border-blue-300 focus:ring-4 focus:ring-blue-400/15"
-              placeholder="Ex: Nova Iguacu"
+              placeholder="Ex.: Nova Iguaçu"
               autoComplete="address-level2"
             />
           </label>
 
+          <ProfessionPicker form={form} onChange={updateFields} />
+
           <label className="block sm:col-span-2">
-            <span className="text-[11px] font-black uppercase tracking-[0.14em] text-slate-500">Bairro ou area de atendimento</span>
+            <span className="text-[11px] font-black uppercase tracking-[0.14em] text-slate-500">Bairro ou área de atendimento</span>
             <input
               value={form.bairro}
               onChange={(event) => updateField('bairro', event.target.value)}
@@ -857,7 +873,7 @@ function QuickWorkProfileSuccess({ onContinue, onBack }) {
               onClick={onContinue}
               className="min-h-14 rounded-[18px] bg-blue-600 px-5 py-4 text-sm font-black text-white shadow-[0_18px_38px_rgba(37,99,235,0.24)] transition active:scale-[0.98]"
             >
-              Entrar no modo Corre/Pro
+              Entrar na área de trabalho
             </button>
             <button
               type="button"

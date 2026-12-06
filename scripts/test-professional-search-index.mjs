@@ -42,7 +42,11 @@ test('chaves derivadas cobrem prefixo, sinônimos, plural, acento e edição de 
     doc('artist', 'Instalação de torneira'),
     doc('electrician', 'Eletricista especializado'),
     doc('cleaner', 'Faxina residencial'),
-    doc('painter', 'Pintura decorativa', home(), { isCorre: true, isProfissional: false }),
+    projectProfessionalSearchDocument({
+      uid: 'painter', area: home(),
+      profile: worker('painter', { isCorre: true, isProfissional: false, profCategorias: [], correCategorias: ['casa'] }),
+      services: [service('painter-service', 'Pintura decorativa', 'Retoque em vasos', { categoriaId: 'casa' })],
+    }),
   ]
   await init(database, records)
   for (const query of ['instal', 'Instalações', 'TORNÊIRA', 'torniera', 'tornira', 'torneirra', 'tornejra']) {

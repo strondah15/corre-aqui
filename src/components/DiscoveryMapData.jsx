@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import DiscoveryMap from './DiscoveryMap'
 import { useSessionViewCache } from './SessionViewContext'
 import { getCategoryById } from '@/constants/categories'
+import { classifyOrderWork } from '@/lib/workModalities'
 import { fetchAccountData } from '@/lib/accountClient'
 import { auth, database } from '@/lib/firebase'
 import { get } from '@/lib/firebaseDebug'
@@ -128,8 +129,8 @@ export default function DiscoveryMapData({
   const [location, setLocation] = useState(() => cachedMapLocation(cache?.get(locationKey)
     || (professionals ? cache?.get('directory-location:' + uid) : null)
   ))
-  const [categoryId, onCategoryChange] = useState('')
-  const [modeFilter, onModeFilterChange] = useState(directoryControls?.modo === 'corre' ? 'corre' : 'profissional')
+  const [categoryId, setCategoryId] = useState('')
+  const [modeFilter, setModeFilter] = useState(directoryControls?.modo === 'corre' ? 'corre' : 'profissional')
   const [search, setSearch] = useState(() => cache?.get(searchKey) || '')
 
   const providerInput = professionals && location?.request
@@ -152,6 +153,7 @@ export default function DiscoveryMapData({
       ...location,
       id: profile.uid,
       kind: 'professional',
+      workMode: modeFilter,
       title: profile.nome,
       category: profile.matchedService?.title || profile.specialty,
       label: profile.mapLocation.label + (profile.coverage === 'unknown' ? ' · Cobertura a confirmar' : ''),
@@ -163,7 +165,9 @@ export default function DiscoveryMapData({
     if (!marker) return []
     const category = getCategoryById(marker.categoryId)
     const score = scoreDiscoveryOrderSearch(order, orderTerms, category)
-    return score === null ? [] : [{ marker: { ...marker, category: category?.label || marker.category }, score }]
+    return score === null ? [] : [{
+      marker: { ...marker, workMode: classifyOrderWork(order).mode, category: category?.label || marker.category }, score,
+    }]
   }).sort((left, right) => right.score - left.score || left.marker.distanceKm - right.marker.distanceKm)
     .slice(0, DISCOVERY_RESULT_LIMIT).map(({ marker }) => marker)
 
@@ -187,9 +191,17 @@ export default function DiscoveryMapData({
       else cache?.delete(searchKey)
     }}
     categoryId={categoryId}
-    onCategoryChange={onCategoryChange}
+    onCategoryChange={(value) => {
+      setCategoryId(value)
+      const workMode = getCategoryById(value)?.workMode
+      if (professionals && workMode) setModeFilter(workMode)
+    }}
     modeFilter={modeFilter}
-    onModeFilterChange={professionals ? onModeFilterChange : undefined}
+    onModeFilterChange={professionals ? (mode) => {
+      setModeFilter(mode)
+      const workMode = getCategoryById(categoryId)?.workMode
+      if (workMode && workMode !== mode) setCategoryId('')
+    } : undefined}
     loading={professionals ? Boolean(providerInput && (!current || current.loadingMore)) : Boolean(ordersLoading || pages.active?.loading)}
     error={professionals ? (current?.error === 'work_address_required' ? 'Selecione um endereço com localização.' : current?.error ? 'Não foi possível carregar os profissionais da região.' : '') : (ordersError || (pages.active?.error ? 'Não foi possível carregar mais pedidos.' : ''))}
     hasMore={professionals ? Boolean(current?.cursor && providers.length < DISCOVERY_RESULT_LIMIT) : Boolean(reference && pages.cursor)}
@@ -199,7 +211,7 @@ export default function DiscoveryMapData({
       if (auth.currentUser?.uid !== uid) return
       if (professionals) {
         const profile = providers.find((row) => row.uid === marker.id)
-        if (profile) onOpenProfessional(profile, location)
+        if (profile) onOpenProfessional({ ...profile, directoryWorkMode: modeFilter }, location)
       } else {
         const order = candidateOrders.find((row) => row.id === marker.id)
         if (order) onOpenOrder(order)

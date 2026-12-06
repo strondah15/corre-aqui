@@ -49,7 +49,7 @@ import { createEventNotificationId } from '@/lib/eventNotifications'
 import { REQUEST_BOOST_PRODUCT_ID } from '@/lib/commercialProducts'
 import {
   canAppearInPublicDirectory,
-  getPublicCategoryIds,
+  getPublicCategoryIdsForMode,
   getOwnPublicAvailabilityProfileNormalization,
   mergePublicProfileWithPresence,
   projectPublicProfileForWrite,
@@ -61,6 +61,8 @@ import { getIndexedPublicPedidoIds, getIndexedPublicPedidoRevisionKey, isPedidoP
 import { subscribeSessionEnding } from '@/lib/sessionLogout'
 import { createChatHref, getChatOriginFromContext, LIST_RETURN_FLAG, listStateKeyForMode, prefetchChatRoute, readListState } from '@/lib/chatNavigation'
 import { normalizeAppMode } from '@/lib/appMode'
+import { classifyOrderWork, openOrderWorkBlock, WORK_MODALITY_MESSAGES } from '@/lib/workModalities'
+import WorkModalityBadge from './WorkModalityBadge'
 import { ensureClientDirectRequestAccess } from '@/lib/subscriptionClient'
 import { attendancePricePresentation } from '@/lib/attendancePricing'
 import { summarizeAttendanceEarnings } from '@/lib/attendanceEarnings'
@@ -500,16 +502,17 @@ function getPedidoListExclusionReason({
   pedido,
   filtro,
   meuId,
-  isProfissional,
+  worker,
   categoriaFiltro,
   buscaTerm,
   now,
 }) {
-  const modo = String(pedido?.modoPedido || 'geral').toLowerCase()
-  if (modo === 'profissional' && !isProfissional) return 'professional_role_required'
-
   const status = normalizeAtendimentoStatus(pedido?.status)
   if (filtro === 'abertos' && status !== ATENDIMENTO_STATUS.ABERTO) return 'status_not_open'
+  if (filtro === 'abertos') {
+    const workReason = openOrderWorkBlock(pedido, worker)
+    if (workReason) return workReason
+  }
   if (filtro === 'meus' && (pedido?.aceite?.id !== meuId || !isPedidoAtivoStatus(status))) return 'not_accepted_by_current_user'
   if (filtro === 'finalizados' && (status !== ATENDIMENTO_STATUS.FINALIZADO || !isPedidoParticipant(pedido, meuId))) {
     return 'not_finalized_participant'
@@ -650,35 +653,6 @@ function Toast({ toast, onClose }) {
         </button>
       </div>
     </motion.div>
-  )
-}
-
-/* =======================
-   Badge modo
-======================= */
-function BadgeModo({ modo }) {
-  const m = String(modo || 'geral').toLowerCase()
-
-  if (m === 'corre') {
-    return (
-      <span className="text-[11px] md:text-xs px-2 py-0.5 md:py-1 rounded-full bg-yellow-300/20 border border-yellow-300/30 text-yellow-200 font-semibold">
-        ⚡ Corre
-      </span>
-    )
-  }
-
-  if (m === 'profissional') {
-    return (
-      <span className="text-[11px] md:text-xs px-2 py-0.5 md:py-1 rounded-full bg-sky-500/15 border border-sky-400/20 text-sky-200 font-semibold">
-        🧑‍🔧 Profissional
-      </span>
-    )
-  }
-
-  return (
-    <span className="text-[11px] md:text-xs px-2 py-0.5 md:py-1 rounded-full bg-slate-100 border border-slate-200 text-slate-700 font-semibold">
-      ⚪ Geral
-    </span>
   )
 }
 
@@ -2794,8 +2768,13 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
   }, [meuNome])
 
   const minhasCategoriasProf = useMemo(() => {
-    return getPublicCategoryIds(meuPublicProfile || {}, meuUserProfile || {})
+    return getPublicCategoryIdsForMode(meuPublicProfile || {}, 'profissional', meuUserProfile || {})
   }, [meuPublicProfile, meuUserProfile])
+  const worker = useMemo(() => ({
+    isCorre: meuAccountState.isCorre,
+    isProfissional: meuAccountState.isProfissional,
+    professionalCategories: minhasCategoriasProf,
+  }), [meuAccountState, minhasCategoriasProf])
 
   const minhasConfiguracoesUi = useMemo(() => {
     const ui = meuUserNode?.settings?.ui || {}
@@ -2845,7 +2824,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
         pedido,
         filtro,
         meuId,
-        isProfissional,
+        worker,
         categoriaFiltro,
         buscaTerm,
         now: pedidosFreshnessNow,
@@ -2853,7 +2832,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
       .map((pedido) => filtro === 'abertos' ? { ...pedido, geoCoverage: classifyPublicOrderArea(currentWorkPolicy?.orderArea, publicOrderPosition(pedido)) } : pedido)
       .sort((a, b) => (ORDER_AREA_PRIORITY[a.geoCoverage] ?? 1) - (ORDER_AREA_PRIORITY[b.geoCoverage] ?? 1)
         || comparePedidosDisponiveis(a, b, meuUserNode, pedidosFreshnessNow))
-  }, [corres, pedidosParticipantes, filtro, buscaTerm, meuId, categoriaFiltro, isProfissional, meuUserNode, pedidosFreshnessNow, currentWorkPolicy])
+  }, [corres, pedidosParticipantes, filtro, buscaTerm, meuId, categoriaFiltro, worker, meuUserNode, pedidosFreshnessNow, currentWorkPolicy])
 
   const watchOpenOrders = authReady && meuId && notificationFeed.uid === meuId
     && modoApp === 'corre' && tab === 'corre' && filtro === 'abertos' && !publicPageCursor && !openPerfil && !loadingPedidos && !erroPedidos
@@ -2880,7 +2859,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
         pedido,
         filtro,
         meuId,
-        isProfissional,
+        worker,
         categoriaFiltro,
         buscaTerm,
         now: pedidosFreshnessNow,
@@ -2905,7 +2884,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
         legacyAliases: meuAccountState.legacyAliases,
       },
     })
-  }, [authReady, buscaTerm, categoriaFiltro, corres, corresFiltrados.length, filtro, isProfissional, meuAccountState, meuId, pedidosFreshnessNow, pedidosParticipantes])
+  }, [authReady, buscaTerm, categoriaFiltro, corres, corresFiltrados.length, filtro, worker, meuAccountState, meuId, pedidosFreshnessNow, pedidosParticipantes])
 
   useEffect(() => {
     setPedidosRenderLimit(PEDIDOS_PAGE_SIZE)
@@ -2915,12 +2894,10 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
     if (filtro === 'meus' || filtro === 'finalizados') return 0
 
     return (corres || []).filter((p) => {
-      const modo = String(p?.modoPedido || 'geral').toLowerCase()
-      if (modo === 'profissional' && !isProfissional) return false
-
       const status = normalizeAtendimentoStatus(p?.status)
       if (status !== ATENDIMENTO_STATUS.ABERTO) return false
       if (getRequestFreshness(p, pedidosFreshnessNow).visibleInPublicList) return false
+      if (openOrderWorkBlock(p, worker)) return false
 
       const cat = p?.categoriaId ?? p?.categoria ?? p?.category ?? null
       if (categoriaFiltro === 'sem') {
@@ -2940,7 +2917,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
 
       return true
     }).length
-  }, [corres, filtro, categoriaFiltro, buscaTerm, isProfissional, pedidosFreshnessNow])
+  }, [corres, filtro, categoriaFiltro, buscaTerm, worker, pedidosFreshnessNow])
 
   const pedidosRenderizados = useMemo(
     () => (corresFiltrados || []).slice(0, pedidosRenderLimit),
@@ -2961,11 +2938,8 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
 
     const source = filtro === 'abertos' ? corres : pedidosParticipantes
     ;(source || []).forEach((p) => {
-      const modo = String(p?.modoPedido || 'geral').toLowerCase()
-      if (modo === 'profissional' && !isProfissional) return
-
       const status = normalizeAtendimentoStatus(p?.status)
-      if (filtro === 'abertos' && status !== 'aberto') return
+      if (filtro === 'abertos' && (status !== 'aberto' || openOrderWorkBlock(p, worker))) return
       if (filtro === 'meus' && (p?.aceite?.id !== meuId || !isPedidoAtivoStatus(status))) return
       if (filtro === 'finalizados' && (status !== ATENDIMENTO_STATUS.FINALIZADO || !isPedidoParticipant(p, meuId))) return
       if (status === ATENDIMENTO_STATUS.ABERTO && !getRequestFreshness(p, pedidosFreshnessNow).visibleInPublicList) return
@@ -2992,7 +2966,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
     })
 
     return counts
-  }, [corres, pedidosParticipantes, filtro, buscaTerm, meuId, isProfissional, pedidosFreshnessNow])
+  }, [corres, pedidosParticipantes, filtro, buscaTerm, meuId, worker, pedidosFreshnessNow])
 
   useEffect(() => {
     if (!meuId || modoApp !== 'corre' || tab !== 'corre' || isMapOpen
@@ -3394,6 +3368,10 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
         titulo: editTitulo.trim(),
         descricao: editDescricao.trim(),
         atualizadoEm: serverTimestamp(),
+      }
+      if (classifyOrderWork({ ...editItem, ...patch }).requiresQualification) {
+        showToast({ type: 'error', title: 'Habilitação necessária', message: WORK_MODALITY_MESSAGES.work_qualification_unavailable })
+        return
       }
 
       if (v === '') patch.valor = null
@@ -4357,6 +4335,17 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
         {/* CORRE */}
         {modoApp === 'corre' && tab === 'corre' && (
           <div className="relative z-20 -mx-2.5 -mt-4 rounded-t-[30px] bg-white px-4 pt-5 pb-28 text-slate-950 shadow-[0_-14px_34px_rgba(15,23,42,0.08)] md:mx-0 md:-mt-6 md:rounded-[36px] md:px-8 md:pt-6 md:pb-10">
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-slate-200 pb-2" data-work-opportunities>
+              <div className="min-w-0">
+                <h2 className="text-sm font-extrabold text-blue-950 sm:text-base">Oportunidades</h2>
+                <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                  {worker.isCorre ? <WorkModalityBadge mode="corre" /> : null}
+                  {worker.isProfissional ? <WorkModalityBadge mode="profissional" /> : null}
+                </div>
+              </div>
+              <button type="button" onClick={() => abrirPerfilDrawer('profissional', 'perfilProfissional', { silentContextualTip: true })}
+                className="min-h-11 shrink-0 px-1 text-xs font-bold text-blue-800">Editar modalidades</button>
+            </div>
             {/* Painel de filtros do Corre */}
             <div className="mb-3 md:mb-8">
               <div>
@@ -4512,6 +4501,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
                 const abrindoEstePedido = abrindoPedidoId === p.id
 
                 const catObj = getCatObj(p?.categoriaId || p?.categoria)
+                const workMode = status === ATENDIMENTO_STATUS.ABERTO ? classifyOrderWork(p).mode : p.modoPedido
                 const combinaComigo =
                   isProfissional && p?.categoriaId && (minhasCategoriasProf || []).includes(p.categoriaId)
 
@@ -4607,6 +4597,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
                             <span className="h-1.5 w-1.5 rounded-full bg-current" />
                             {statusLabel}
                           </span>
+                          {workMode && workMode !== 'geral' ? <WorkModalityBadge mode={workMode} /> : null}
                           <span className="min-w-0 max-w-[72px] truncate text-[10px] font-bold text-slate-500 min-[390px]:max-w-[90px] md:max-w-[180px] md:text-[11px]" title={catObj ? catObj.label : p?.categoriaId ? String(p.categoriaId) : 'Geral'} aria-label={catObj ? catObj.label : p?.categoriaId ? String(p.categoriaId) : 'Geral'}>
                             {catObj ? catObj.label : p?.categoriaId ? String(p.categoriaId) : 'Geral'}
                           </span>
@@ -4729,7 +4720,6 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
 
                     {/* modo + categoria */}
                     <div className="hidden">
-                      <BadgeModo modo={p?.modoPedido} />
 
                       {catObj ? (
                         <span className="min-w-0 truncate rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700 md:py-1 md:text-xs">
@@ -4991,7 +4981,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
             ordersLoading={loadingPedidos}
             ordersError={erroPedidos}
             includeOrder={(pedido, category) => !getPedidoListExclusionReason({
-              pedido, filtro: 'abertos', meuId, isProfissional,
+              pedido, filtro: 'abertos', meuId, worker,
               categoriaFiltro: category || 'todas', buscaTerm: '', now: pedidosFreshnessNow,
             })}
             onClose={() => setOpenMapaAoVivo(false)}

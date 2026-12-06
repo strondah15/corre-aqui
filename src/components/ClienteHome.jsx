@@ -4,6 +4,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CATEGORIES, categoryMatches, getCategoryById } from '@/constants/categories'
 import { getProfessionDisplayName, getProfessionSearchText, normalizeProfessionSearchText } from '@/constants/professions'
 import ListaProfissionais, { DirectoryModeSwitch } from './ListaProfissionais'
+import { WORK_MODALITIES } from '@/lib/workModalities'
 import { useSessionViewCache } from '@/components/SessionViewContext'
 import { ListPanelSkeleton } from './LoadingSkeletons'
 import NotificationBadge from './NotificationBadge'
@@ -959,19 +960,26 @@ const ClienteHome = memo(function ClienteHome({
     controlsState?.uid === currentUid ? controlsState.value : savedControls
   ) || {}
 
-  function updateControls(field, value) {
+  function updateControls(patch) {
     setControlsState((previous) => ({
       uid: currentUid,
       value: {
         ...(previous?.uid === currentUid ? previous.value : { modo, catId, busca }),
-        [field]: value,
+        ...patch,
       },
     }))
   }
 
-  const setBusca = (value) => updateControls('busca', value)
-  const setModo = (value) => updateControls('modo', value)
-  const setCatId = (value) => updateControls('catId', value)
+  const setBusca = (value) => updateControls({ busca: value })
+  function setModo(value) {
+    const categoryMode = getCategoryById(catId)?.workMode
+    updateControls({ modo: value, ...(categoryMode && categoryMode !== value ? { catId: '' } : {}) })
+  }
+  function setCatId(value) {
+    const categoryMode = getCategoryById(value)?.workMode
+    updateControls({ catId: value, ...(categoryMode ? { modo: categoryMode } : {}) })
+  }
+  const searchPlaceholder = modo === 'corre' ? 'Busque entregas, compras ou nomes' : 'Busque uma especialidade ou nome'
   useEffect(() => {
     if (controlsCacheKey && controlsState?.uid === currentUid) {
       viewCache?.set(controlsCacheKey, controlsState.value, 10 * 60_000)
@@ -1211,7 +1219,7 @@ const ClienteHome = memo(function ClienteHome({
             enterKeyHint="search"
             aria-label="Buscar profissionais e serviços"
             maxLength={80}
-            placeholder="Buscar profissional ou serviço"
+            placeholder={searchPlaceholder}
             className="min-w-0 flex-1 bg-transparent font-black text-slate-800 outline-none placeholder:text-slate-500"
           />
           {busca ? (
@@ -1313,7 +1321,7 @@ const ClienteHome = memo(function ClienteHome({
             enterKeyHint="search"
             aria-label="Buscar profissionais e serviços"
             maxLength={80}
-            placeholder="Buscar profissional ou serviço"
+            placeholder={searchPlaceholder}
             className="min-w-0 flex-1 bg-transparent font-black text-slate-700 outline-none placeholder:text-slate-500"
           />
         </label>
@@ -1367,28 +1375,30 @@ const ClienteHome = memo(function ClienteHome({
           <button
             type="button"
             onClick={() => setModo('corre')}
+            aria-pressed={modo === 'corre'}
             className={[
               'relative h-[96px] overflow-hidden rounded-[20px] border p-3 text-left shadow-[0_12px_26px_rgba(245,158,11,0.10)] transition active:scale-[0.98] md:h-[104px] md:rounded-[24px] md:p-4',
               modo === 'corre' ? 'border-yellow-200 bg-[#fff1b8]' : 'border-yellow-100 bg-[#fff7d6]',
             ].join(' ')}
           >
             <StatCardArt type="corre" />
-            <div className="relative text-[10px] font-black uppercase tracking-[0.1em] text-amber-600 md:text-xs">Corres</div>
-            <div className="relative mt-1.5 text-[28px] font-black leading-none text-blue-950 md:text-4xl">{profilesLoading ? '…' : providerCounts.corre}</div>
-            <div className="relative mt-0.5 text-xs font-bold text-blue-950 md:text-sm">na vitrine</div>
+            <div className="relative text-sm font-black text-amber-950 md:text-base">Corre</div>
+            <p className="relative mt-0.5 text-[11px] font-semibold leading-tight text-amber-950 md:text-sm">{WORK_MODALITIES.corre.examples}</p>
+            <div className="relative mt-1 text-[10px] font-bold text-amber-900 md:text-xs">{profilesLoading ? '…' : providerCounts.corre} na vitrine</div>
           </button>
           <button
             type="button"
             onClick={() => setModo('profissional')}
+            aria-pressed={modo === 'profissional'}
             className={[
               'relative h-[96px] overflow-hidden rounded-[20px] border p-3 text-left shadow-[0_12px_26px_rgba(37,99,235,0.10)] transition active:scale-[0.98] md:h-[104px] md:rounded-[24px] md:p-4',
               modo === 'profissional' ? 'border-blue-200 bg-[#e7f2ff]' : 'border-blue-100 bg-[#edf7ff]',
             ].join(' ')}
           >
             <StatCardArt type="profissional" />
-            <div className="relative text-[10px] font-black uppercase tracking-[0.1em] text-blue-600 md:text-xs">Profissionais</div>
-            <div className="relative mt-1.5 text-[28px] font-black leading-none text-blue-950 md:text-4xl">{profilesLoading ? '…' : providerCounts.profissional}</div>
-            <div className="relative mt-0.5 text-xs font-bold text-blue-950 md:text-sm">na vitrine</div>
+            <div className="relative text-sm font-black text-blue-950 md:text-base">Profissional</div>
+            <p className="relative mt-0.5 text-[11px] font-semibold leading-tight text-blue-950 md:text-sm">{WORK_MODALITIES.profissional.examples}</p>
+            <div className="relative mt-1 text-[10px] font-bold text-blue-900 md:text-xs">{profilesLoading ? '…' : providerCounts.profissional} na vitrine</div>
           </button>
         </div>
 

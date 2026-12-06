@@ -42,7 +42,7 @@
     "test:auth-startup": "node scripts/test-auth-startup.mjs",
     "test:login-visual-layering": "node scripts/test-login-visual-layering.mjs",
     "test:splash-animation": "node scripts/test-splash-animation.mjs",
-    "test:mode-selection": "node scripts/test-mode-selection-responsive.mjs",
+    "test:mode-selection": "node scripts/test-mode-selection-responsive.mjs && node --test scripts/test-work-modalities.mjs",
     "test:login-profile-sync": "node scripts/test-login-profile-sync.mjs",
     "test:audit:orphans": "node scripts/test-public-request-orphan-audit.mjs",
     "test:audit:unpublished": "node scripts/test-unpublished-private-audit.mjs",

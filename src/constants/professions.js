@@ -282,9 +282,9 @@ function pickProfessionField(source = {}, mode = '') {
   ]
 
   if (mode === 'corre') {
-    candidates.push(corre.professionName, corre.profissaoNome, source.correTitulo, profile.correTitulo, corre.titulo)
+    candidates.unshift(corre.professionName, corre.profissaoNome, source.correTitulo, profile.correTitulo, corre.titulo)
   } else if (mode === 'profissional') {
-    candidates.push(profissional.professionName, profissional.profissaoNome, source.profTitulo, profile.profTitulo, profissional.titulo, profile.titulo)
+    candidates.unshift(profissional.professionName, profissional.profissaoNome, source.profTitulo, profile.profTitulo, profissional.titulo)
   } else {
     candidates.push(
       profissional.professionName,
@@ -316,9 +316,9 @@ function pickProfessionId(source = {}, mode = '') {
   ]
 
   if (mode === 'corre') {
-    candidates.push(corre.professionId, source.correProfessionId, profile.correProfessionId)
+    candidates.unshift(corre.professionId, source.correProfessionId, profile.correProfessionId)
   } else if (mode === 'profissional') {
-    candidates.push(profissional.professionId, source.professionId, profile.professionId)
+    candidates.unshift(profissional.professionId)
   } else {
     candidates.push(profissional.professionId, corre.professionId, source.correProfessionId, profile.correProfessionId)
   }
@@ -337,17 +337,10 @@ export function getProfessionDisplayName(source = {}, options = {}) {
   return sanitizeCustomProfession(options.fallback || '')
 }
 
-export function getProfessionSearchText(source = {}) {
-  const fields = [
-    getProfessionDisplayName(source),
-    pickProfessionField(source, 'corre'),
-    pickProfessionField(source, 'profissional'),
-  ]
-  const professionIds = [
-    pickProfessionId(source),
-    pickProfessionId(source, 'corre'),
-    pickProfessionId(source, 'profissional'),
-  ]
+export function getProfessionSearchText(source = {}, mode = '') {
+  const modes = mode ? [mode] : ['', 'corre', 'profissional']
+  const fields = modes.map((role) => getProfessionDisplayName(source, { mode: role }))
+  const professionIds = modes.map((role) => pickProfessionId(source, role))
 
   professionIds.forEach((id) => {
     const profession = findProfessionById(id)

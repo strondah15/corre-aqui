@@ -1,5 +1,5 @@
 import { getCategoryById } from '@/constants/categories'
-import { isPublicWorkProfileReady } from './publicWorkProfile'
+import { getPublicCategoryIdsForMode, isPublicWorkProfileReady } from './publicWorkProfile'
 import { listPublicProfessionalServices } from './professionalServiceCatalog.js'
 import { classifyServiceSearch } from './serviceGeography.js'
 import { workServiceModes, WorkAvailabilityError } from './professionalAvailability.js'
@@ -8,6 +8,7 @@ import { normalizeProfessionalSearch, PROFESSIONAL_SEARCH_GROUPS, scoreProfessio
 import { directoryPublicRow, isSearchCategoryMatch, profileSearchFields, serviceSearchFields, supportsSearchMode } from './professionalSearchProfile.js'
 import { mapDiscoveryReference } from './mapDiscovery.js'
 import { knownProfessionalMapLocation, professionalMapDiscoveryRow } from './professionalMapDiscovery.js'
+import { serviceMatchesWorkMode } from './workModalities.js'
 
 const SCAN_LIMIT = 40
 const DISCOVERY_SCAN_LIMIT = 16
@@ -35,8 +36,9 @@ export function checkedProfessionalSearchInput(input) {
 async function searchProfile(database, candidate, input, point, now) {
   const { id, profile } = candidate
   const { mode, terms, categoryId } = input
-  const readiness = isPublicWorkProfileReady(profile)
-  if (!readiness.ready || readiness.uid !== id || !supportsSearchMode(readiness, mode)) return null
+  const publicProfile = isPublicWorkProfileReady(profile)
+  if (!publicProfile.ready || publicProfile.uid !== id || !supportsSearchMode(publicProfile, mode)) return null
+  const readiness = { ...publicProfile, categories: getPublicCategoryIdsForMode(profile, mode) }
   const mapping = input.view === 'map'
   const mapRecord = mapping ? await readProfessionalWorkPreferences(database, id) : null
   if (mapping && !knownProfessionalMapLocation(mapRecord?.area, readiness.region.city, profile.uf || profile.estado, point)) return null
@@ -46,7 +48,8 @@ async function searchProfile(database, candidate, input, point, now) {
   const catalog = terms.length || categoryId || mapping
     ? await listPublicProfessionalServices({ database, professionalId: id, knownPublicProfile: profile, now })
     : null
-  const services = (catalog?.services || []).filter((service) => isSearchCategoryMatch([service.categoriaId], categoryId))
+  const services = (catalog?.services || [])
+    .filter((service) => serviceMatchesWorkMode(service, mode) && isSearchCategoryMatch([service.categoriaId], categoryId))
     .map((service) => ({
       service,
       score: scoreProfessionalSearch(terms, [...fields, ...serviceSearchFields(service)]),

@@ -5,6 +5,8 @@ import dynamic from 'next/dynamic'
 import L from 'leaflet'
 import { Circle, CircleMarker, MapContainer, Marker, useMap, useMapEvents } from 'react-leaflet'
 import { CATEGORIES } from '@/constants/categories'
+import { WORK_MODALITIES } from '@/lib/workModalities'
+import WorkModalityBadge from './WorkModalityBadge'
 import { mapPoint } from '@/lib/mapNavigationResources'
 import { findMapPosition, mapPositionErrorMessage } from '@/lib/mapGeolocation'
 import { auth } from '@/lib/firebase'
@@ -79,7 +81,7 @@ function mapMarkerIcon(group, selected, orders) {
   element.className = styles.marker + (selected ? ' ' + styles.markerSelected : '') + (count > 1 ? ' ' + styles.markerGroup : '')
   if (count === 1) {
     const accent = document.createElement('span')
-    accent.className = styles.markerAccent
+    accent.className = styles.markerAccent + (marker.workMode === 'profissional' ? ' ' + styles.markerProfessional : '')
     element.append(accent)
   }
   const label = document.createElement('span')
@@ -112,6 +114,7 @@ function MarkerSummary({ marker }) {
   const details = [marker.value, marker.category, distance].filter(Boolean)
   return <div className="min-w-0 flex-1">
     <p className="truncate text-sm font-extrabold text-slate-950">{marker.title}</p>
+    {WORK_MODALITIES[marker.workMode] ? <WorkModalityBadge mode={marker.workMode} /> : null}
     {details.length ? <p className="truncate text-xs text-slate-600">{details.join(' · ')}</p> : null}
     {marker.label ? <p className="truncate text-xs text-slate-600">{marker.label}</p> : null}
   </div>
@@ -374,10 +377,10 @@ export default function DiscoveryMap({
           <option value="">Todas as categorias</option>
           {CATEGORIES.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
         </select>
-        {onModeFilterChange ? <select aria-label="Tipo de serviço" value={modeFilter} onChange={(event) => { setSelection([]); onModeFilterChange(event.target.value) }}
-          className="min-h-11 rounded-xl border border-slate-200 bg-white px-2 text-sm text-slate-800">
-          <option value="profissional">Profissionais</option>
-          <option value="corre">Corres</option>
+        {onModeFilterChange ? <select aria-label="Modalidade de trabalho" value={modeFilter} onChange={(event) => { setSelection([]); onModeFilterChange(event.target.value) }}
+          className={'min-h-11 rounded-xl border border-slate-200 px-2 text-sm font-semibold ' +
+            (modeFilter === 'corre' ? 'bg-amber-100 text-amber-950' : 'bg-blue-100 text-blue-900')}>
+          {Object.entries(WORK_MODALITIES).map(([mode, { label }]) => <option key={mode} value={mode}>{label}</option>)}
         </select> : null}
         <button type="button" className={button} onClick={() => setToolbar('')}>Concluir</button>
       </div> : null}

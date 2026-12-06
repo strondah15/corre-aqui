@@ -147,4 +147,6 @@
 .markerSelected { background: #1739ad; color: #fff; }
 .markerGroup { border-color: white; background: #244dc6; color: white; font-size: 0.875rem; }
 .markerAccent { width: 0.4375rem; height: 0.4375rem; flex: none; border-radius: 100%; background: #f6c622; }
+.markerProfessional { background: #2563eb; }
+.markerSelected .markerProfessional { background: #bfdbfe; }
 .markerText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

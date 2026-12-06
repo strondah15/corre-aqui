@@ -29,7 +29,7 @@ function CriarPedidoEntrada() {
               <div className="text-[11px] font-black uppercase tracking-[0.18em] text-blue-950/70">Corre Aqui</div>
               <h1 className="mt-2 text-3xl font-black leading-none text-blue-950 md:text-5xl">Novo pedido</h1>
               <p className="mt-3 max-w-md text-sm font-bold leading-relaxed text-blue-950/70 md:text-base">
-                Descreva o servico, escolha a categoria e publique para quem estiver disponivel perto de voce.
+                Descreva a tarefa e escolha a categoria para encontrar um Corre ou um Profissional da área.
               </p>
             </div>
           </div>

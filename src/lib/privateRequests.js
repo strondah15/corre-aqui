@@ -9,6 +9,7 @@ import { registrarMensagemSistemaConfiavel } from './trustedSystemChat'
 import { announceSubscriptionRequired } from './subscriptionClient'
 import { PROFESSIONAL_SERVICE_LEGACY_DEFAULT_ID } from './professionalServiceModel'
 import { WORK_REQUEST_MESSAGES } from './professionalAvailability'
+import { WORK_MODALITY_MESSAGES } from './workModalities.js'
 
 const DEBUG_PRIVATE_REQUESTS = process.env.NODE_ENV !== 'production'
 const PRIVATE_REQUEST_USER_ERROR = 'Não foi possível enviar a solicitação. Tente novamente.'
@@ -25,7 +26,8 @@ function createAgendaInternalError(code, message) {
 
 function createPrivateRequestUserError(cause) {
   const code = cause?.code || 'agenda/create-failed'
-  const error = new Error(Object.hasOwn(WORK_REQUEST_MESSAGES, code) ? WORK_REQUEST_MESSAGES[code] : PRIVATE_REQUEST_USER_ERROR)
+  const error = new Error(Object.hasOwn(WORK_REQUEST_MESSAGES, code) ? WORK_REQUEST_MESSAGES[code]
+    : Object.hasOwn(WORK_MODALITY_MESSAGES, code) ? WORK_MODALITY_MESSAGES[code] : PRIVATE_REQUEST_USER_ERROR)
   error.code = code
   return error
 }

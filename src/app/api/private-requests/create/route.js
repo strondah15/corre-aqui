@@ -9,6 +9,8 @@ import { ensureClientDirectRequestAccess } from '@/lib/subscriptionServer'
 import { NEGOTIATION_VERSION } from '@/lib/attendancePricing'
 import { WorkAvailabilityError } from '@/lib/professionalAvailability'
 import { validateNewProfessionalWorkRequest } from '@/lib/professionalAvailabilityServer'
+import { classifyOrderWork } from '@/lib/workModalities'
+import { resolveLegacyAccountState } from '@/lib/legacyAccountState'
 import {
   buildProfessionalServiceContractSnapshot,
   resolveAuthoritativeProfessionalService,
@@ -130,6 +132,11 @@ export async function POST(request) {
       serviceId,
       now,
     })
+    const routing = classifyOrderWork(authoritativeService)
+    if (routing.requiresQualification) throw new WorkAvailabilityError('work_qualification_unavailable', 409)
+    if (routing.mode === 'profissional' && !resolveLegacyAccountState({ sources: [profile] }).isProfissional) {
+      throw new WorkAvailabilityError('professional_role_required', 409)
+    }
     const service = buildProfessionalServiceContractSnapshot(authoritativeService, {
       professionalId: profissionalId,
       capturedAt: now,

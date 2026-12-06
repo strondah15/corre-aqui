@@ -1,5 +1,8 @@
 "use client";
 
+import { WORK_MODALITIES } from "@/lib/workModalities";
+import { WORK_MODALITY_TONES } from "./WorkModalityBadge";
+
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ref, get, onValue, update, set, runTransaction, serverTimestamp } from '@/lib/firebaseDebug';
@@ -1695,30 +1698,30 @@ function AccountDrawer({ open, suspended, onClose, uid, initialTab = "config", i
                   {professionalProfileStep === "choice" && (
                     <div className="pt-8">
                       <h3 className="text-xl font-black leading-tight text-blue-950 md:text-2xl">Como você trabalha?</h3>
-                      <p className="mt-2 text-sm font-semibold leading-relaxed text-slate-500">Selecione o que melhor te representa.</p>
+                      <p className="mt-2 text-sm font-semibold leading-relaxed text-slate-600">Escolha sua modalidade ou ative as duas.</p>
 
                       <div className="mt-6 space-y-3">
                         {[
                           {
                             id: "corre",
                             icon: "corre",
-                            title: "Corre rápido",
-                            desc: "Entregas, compras e serviços rápidos",
-                            tone: "bg-blue-600 text-white",
+                            title: WORK_MODALITIES.corre.label,
+                            desc: WORK_MODALITIES.corre.examples,
+                            tone: WORK_MODALITY_TONES.corre,
                           },
                           {
                             id: "profissional",
                             icon: "profissional",
-                            title: "Profissional",
-                            desc: "Serviços profissionais e agendamentos",
-                            tone: "bg-emerald-500 text-white",
+                            title: WORK_MODALITIES.profissional.label,
+                            desc: WORK_MODALITIES.profissional.examples,
+                            tone: WORK_MODALITY_TONES.profissional,
                           },
                           {
                             id: "ambos",
                             icon: "ambos",
-                            title: "Ambos",
-                            desc: "Quero atuar como corre e profissional",
-                            tone: "bg-violet-500 text-white",
+                            title: "Corre e Profissional",
+                            desc: "Tarefas do dia a dia e serviços especializados.",
+                            tone: "bg-slate-100 text-blue-950",
                           },
                         ].map((option) => {
                           const active = selectedWorkMode === option.id;
@@ -1727,6 +1730,7 @@ function AccountDrawer({ open, suspended, onClose, uid, initialTab = "config", i
                               key={option.id}
                               type="button"
                               onClick={() => setProfessionalWorkMode(option.id)}
+                              aria-pressed={active}
                               className={[
                                 "flex min-h-[64px] w-full items-center gap-3 rounded-xl border bg-white p-2.5 text-left transition active:scale-[0.99]",
                                 active ? "border-blue-300 bg-blue-50" : "border-slate-200 hover:border-blue-200",

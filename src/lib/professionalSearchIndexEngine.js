@@ -230,6 +230,7 @@ export function evaluateSearchDocument(document, context) {
   if (!context.terms.length && !context.categoryId) return rankDocument(document, context, 0, workServiceModes(document.area))
   let best = null
   for (const service of document.services) {
+    if (service.workMode && service.workMode !== 'geral' && service.workMode !== context.mode) continue
     if (context.categoryId && service.categoryId !== context.categoryId) continue
     const score = scoreProfessionalSearch(context.terms, [...role.fields, ...service.fields])
     if (score === null) continue

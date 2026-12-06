@@ -383,6 +383,21 @@ export function getPublicCategoryIds(profile = {}, fallback = {}) {
   return categories
 }
 
+export function getPublicCategoryIdsForMode(profile = {}, mode, fallback = {}) {
+  const accountProfile = fallback.profile || {}
+  const nodes = [profile, fallback, accountProfile].filter(Boolean)
+  const corre = mode === 'corre'
+  const declared = normalizeCategoryList(...nodes.flatMap((node) => corre
+    ? [node.correCategorias, node.corre?.categorias, node.corre?.categoriaId]
+    : [node.profCategorias, node.profissional?.profCategorias, node.profissional?.categoriaId]))
+  if (declared.length) return declared
+
+  const shared = normalizeCategoryList(...nodes.flatMap((node) => [
+    node.primaryCategoryId, node.categoriaPrincipal, node.categoriaId, node.categoryId,
+  ])).filter((id) => !corre || getCategoryById(id)?.workMode !== 'profissional')
+  return shared.length || !corre ? shared : ['servicos_gerais']
+}
+
 export function getPublicRegion(profile = {}, fallback = {}) {
   const city = safePublicText(
     profile.city ||

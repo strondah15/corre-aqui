@@ -3,6 +3,7 @@
 export const CATEGORIES = [
   {
     id: 'servicos_gerais',
+    workMode: 'corre',
     label: 'Serviços gerais',
     emoji: '⚡',
     accent: '#2563eb',
@@ -12,6 +13,7 @@ export const CATEGORIES = [
   },
   {
     id: 'entregas',
+    workMode: 'corre',
     label: 'Entregas',
     emoji: '🛵',
     accent: '#16a34a',
@@ -21,6 +23,7 @@ export const CATEGORIES = [
   },
   {
     id: 'compras',
+    workMode: 'corre',
     label: 'Compras',
     emoji: '🛒',
     accent: '#0ea5e9',
@@ -39,12 +42,13 @@ export const CATEGORIES = [
   },
   {
     id: 'reparos',
+    workMode: 'profissional',
     label: 'Reparos',
     emoji: '🔧',
     accent: '#2563eb',
     soft: '#eaf2ff',
     wave: '#dceaff',
-    aliases: ['reparo', 'conserto', 'manutencao', 'manutenção', 'instalacao', 'instalação'],
+    aliases: ['reparo', 'conserto', 'manutencao', 'manutenção', 'instalacao', 'instalação', 'tomada'],
   },
   {
     id: 'limpeza',
@@ -57,6 +61,7 @@ export const CATEGORIES = [
   },
   {
     id: 'beleza',
+    workMode: 'profissional',
     label: 'Beleza',
     emoji: '💇',
     accent: '#f59e0b',
@@ -66,6 +71,7 @@ export const CATEGORIES = [
   },
   {
     id: 'aulas',
+    workMode: 'profissional',
     label: 'Aulas',
     emoji: '👩‍🏫',
     accent: '#6d28d9',
@@ -84,12 +90,13 @@ export const CATEGORIES = [
   },
   {
     id: 'tecnologia',
+    workMode: 'profissional',
     label: 'Tecnologia',
     emoji: '💻',
     accent: '#7c3aed',
     soft: '#f0e9ff',
     wave: '#eadcff',
-    aliases: ['internet', 'roteador', 'computador', 'tomada'],
+    aliases: ['internet', 'roteador', 'computador'],
   },
   {
     id: 'transporte',
@@ -120,6 +127,7 @@ export const CATEGORIES = [
   },
   {
     id: 'midia',
+    workMode: 'profissional',
     label: 'Mídia',
     emoji: '📷',
     accent: '#0891b2',

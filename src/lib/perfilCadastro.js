@@ -1,22 +1,23 @@
 import { auth, database } from '@/lib/firebase'
 import { ref, serverTimestamp, update } from './firebaseDebug'
 import { resolveLegacyAccountState } from './legacyAccountState'
+import { WORK_MODALITIES } from './workModalities.js'
 
 export const TIPOS_CONTA = {
   cliente: {
     id: 'cliente',
     titulo: 'Cliente',
-    subtitulo: 'Quero pedir ajuda e contratar alguém perto.',
+    subtitulo: 'Pedir ajuda ou contratar um serviço.',
   },
   corre: {
     id: 'corre',
     titulo: 'Corre',
-    subtitulo: 'Quero aparecer disponível e aceitar serviços rápidos.',
+    subtitulo: WORK_MODALITIES.corre.examples,
   },
   profissional: {
     id: 'profissional',
     titulo: 'Profissional',
-    subtitulo: 'Quero oferecer serviços com perfil mais completo.',
+    subtitulo: 'Oferecer serviços especializados e aceitar tarefas como Corre.',
   },
 }
 

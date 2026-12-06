@@ -12,7 +12,9 @@ import { formatServicePriceCents, parseServicePriceCents, servicePriceLabel } fr
 import usePublicProfessionalServices from '@/hooks/usePublicProfessionalServices'
 import { useFavoriteProfile } from '@/hooks/useFavoriteProfessionals'
 import { canFavorite } from '@/lib/favoriteProfessionals'
+import { resolveLegacyAccountState } from '@/lib/legacyAccountState'
 import { AccountIcon } from './AccountNavigation'
+import WorkModalityBadge from './WorkModalityBadge'
 
 function pickText(...values) {
   return values.map((v) => String(v || '').trim()).find(Boolean) || ''
@@ -211,8 +213,7 @@ export default function PerfilPublico({ user, viewerUser, onClose, onPedirServic
     const fotoURL = fotoPersonalizada || (!avatarEmojiSalvo ? fotoGoogle : '')
     const avatarEmoji = avatarEmojiSalvo || getInitials(nome)
     const bio = pickText(user.bio, profile.bio, user.profResumo, prof.descricao, corre.bio)
-    const isCorre = Boolean(user.isCorre || profile.isCorre || corre.ativo)
-    const isProfissional = Boolean(user.isProfissional || profile.isProfissional || prof.ativo)
+    const { isCorre, isProfissional } = resolveLegacyAccountState({ sources: [user] })
     const legacyReviews = normalizeList(user.avaliacoes, profile.avaliacoes, user.reviews, profile.reviews, trustStats.avaliacoes)
       .filter((review) => {
         const rating = Number(review?.nota ?? review?.rating ?? review?.stars)
@@ -237,11 +238,11 @@ export default function PerfilPublico({ user, viewerUser, onClose, onPedirServic
       ? 'https://wa.me/' + whatsappInternational
       : ''
 
-    const workMode = isCorre && !isProfissional ? 'corre' : 'profissional'
+    const workMode = isCorre && (!isProfissional || user.directoryWorkMode === 'corre') ? 'corre' : 'profissional'
     const profession = getProfessionDisplayName(user, { mode: workMode, fallback: '' })
     const specialty = isSpecificProfessionLabel(profession) ? profession : pickText(
       workMode === 'corre' ? (user.correTitulo || corre.titulo) : (user.profTitulo || prof.titulo),
-      user.specialty, profile.titulo, workMode === 'corre' ? 'Corre rápido' : 'Profissional local',
+      user.specialty, profile.titulo, workMode === 'corre' ? 'Tarefas e serviços do dia a dia' : 'Serviços especializados',
     )
 
     const preloadedCatalog = user.portfolioCatalogResolved === true
@@ -321,7 +322,7 @@ export default function PerfilPublico({ user, viewerUser, onClose, onPedirServic
     ).slice(0, 8)
 
     return {
-      nome, cidade, fotoURL, avatarEmoji, bio, workMode, specialty, profileVerified,
+      nome, cidade, fotoURL, avatarEmoji, bio, workMode, isCorre, isProfissional, specialty, profileVerified,
       agendaAberta, statusProfissional, ocupadoAte, whatsappHref,
       reputation: withReviews, portfolio, portfolioSchemaVersion: schemaVersion,
       experience: pickText(user.profExperiencia, prof.experiencia, user.correExperiencia, corre.experiencia),
@@ -410,7 +411,7 @@ export default function PerfilPublico({ user, viewerUser, onClose, onPedirServic
               <AccountIcon name="back" />
             </button>
             <h2 id={titleId} className="text-center text-sm font-extrabold leading-tight">
-              {dados.workMode === 'corre' ? 'Ficha do Corre' : 'Ficha profissional'}
+              Ficha pública
             </h2>
             {showFavorite ? (
               <button type="button" onClick={favorite.toggle} disabled={favorite.disabled} aria-busy={favorite.busy}
@@ -445,6 +446,10 @@ export default function PerfilPublico({ user, viewerUser, onClose, onPedirServic
                     <AccountIcon name="check" className="size-3" />
                   </span>
                 ) : null}
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-1">
+                {dados.isCorre ? <WorkModalityBadge mode="corre" /> : null}
+                {dados.isProfissional ? <WorkModalityBadge mode="profissional" /> : null}
               </div>
               <p className="mt-0.5 [overflow-wrap:anywhere] text-[13px] font-semibold text-slate-700">{dados.specialty}</p>
               {dados.cidade ? <p className="mt-0.5 flex items-center gap-1 [overflow-wrap:anywhere] text-[12px] text-slate-600"><AccountIcon name="pin" className="size-3.5 shrink-0" />{dados.cidade}</p> : null}

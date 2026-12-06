@@ -9,6 +9,7 @@ import {
 } from '@/lib/professionalAvailability'
 import { useProfessionalAvailability } from '@/lib/useProfessionalAvailability'
 import { fetchAccountData } from '@/lib/accountClient'
+import { classifyOrderWork, WORK_MODALITY_MESSAGES } from '@/lib/workModalities'
 import { AccountIcon } from './AccountNavigation'
 import ServiceLocationPicker from './ServiceLocationPicker'
 
@@ -65,6 +66,7 @@ function RequestForm({ uid, type, provider, service, availability, initialLocati
   if (!scheduled && !availability.acceptsImmediate) availabilityError = WORK_REQUEST_MESSAGES.professional_work_paused
   else if (!scheduled && !canStartWorkNow(schedule, now)) availabilityError = WORK_REQUEST_MESSAGES.work_hours_closed
   if (area && !modes.length) availabilityError = WORK_REQUEST_MESSAGES.work_mode_unavailable
+  if (classifyOrderWork(service).requiresQualification) availabilityError = WORK_MODALITY_MESSAGES.work_qualification_unavailable
   let slotError = ''
   if (scheduled && slot.date && slot.time) {
     try { validateWorkAppointment(schedule, { data: slot.date, hora: slot.time, duracao: duration }, now) }
