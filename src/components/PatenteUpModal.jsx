@@ -1,6 +1,7 @@
 'use client'
 
 import { motion, AnimatePresence } from 'framer-motion'
+import { PATENTES_UI_ENABLED } from '@/lib/patentesVisibility'
 import Patente, { getPatenteVisual } from './Patente'
 
 export default function PatenteUpModal({
@@ -11,6 +12,8 @@ export default function PatenteUpModal({
   animado = true,
   onClose,
 }) {
+  if (!PATENTES_UI_ENABLED) return null
+
   const visual = getPatenteVisual(tipo, nivel)
 
   return (

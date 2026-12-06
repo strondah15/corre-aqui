@@ -2,6 +2,7 @@
 
 import { AnimatePresence, motion } from 'framer-motion'
 import { useMemo, useState } from 'react'
+import { PATENTES_UI_ENABLED } from '@/lib/patentesVisibility'
 import {
   SERVICOS_POR_NIVEL,
   calcularPatentePorServicos,
@@ -748,6 +749,8 @@ export default function PainelPatentes({
   const handleSelectPatent = (level) => {
     setSelectedPatent({ tipo: activeTrack.tipo, level })
   }
+
+  if (!PATENTES_UI_ENABLED) return null
 
   return (
     <div data-tutorial="patentes" className="rounded-[30px] bg-[#07111F] p-3 text-white shadow-[0_30px_90px_rgba(0,0,0,0.36)] md:p-4">

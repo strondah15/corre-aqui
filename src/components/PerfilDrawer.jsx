@@ -33,6 +33,7 @@ import { AccountHeader, AccountIcon, AccountRow, AccountSwitch } from "@/compone
 import AccountSettings from "@/components/AccountSettings";
 import { AccountFavorites, AccountHelp, AccountReviews, SupportRequestForm } from "@/components/AccountScreens";
 import { DEFAULT_ACCOUNT_PRIVACY, readAccountPrivacy } from "@/lib/accountPreferences";
+import { PATENTES_UI_ENABLED } from "@/lib/patentesVisibility";
 import ProfessionalPortfolioSection from "@/components/ProfessionalPortfolioSection";
 const SubscriptionStatusCard = dynamic(() => import("@/components/SubscriptionStatusCard"), {
   ssr: false,
@@ -392,7 +393,8 @@ function AccountDrawer({ open, suspended, onClose, uid, initialTab = "config", i
   useEffect(() => {
     if (!open) return;
     const requested = initialTab === "profissional" && ["config", "ajuda"].includes(initialProfSection) ? initialProfSection : initialTab;
-    const known = ["config", "dados", "enderecos", "profissional", "corre", "ajuda", "assinaturas", "favoritos", "avaliacoesCliente", "patentes"];
+    const known = ["config", "dados", "enderecos", "profissional", "corre", "ajuda", "assinaturas", "favoritos", "avaliacoesCliente"];
+    if (PATENTES_UI_ENABLED) known.push("patentes");
     setTab(known.includes(requested) ? requested : "config");
     setProfSection(requested === "profissional" ? initialProfSection || "perfilProfissional" : "");
     setReturnTab("");
@@ -995,6 +997,7 @@ function AccountDrawer({ open, suspended, onClose, uid, initialTab = "config", i
     pushInfo.serviceWorkerAvailable !== false &&
     vapidConfigured;
   const professionalMode = tab === "profissional";
+  const showPatentes = PATENTES_UI_ENABLED && tab === "patentes";
   const portfolioItems = normalizePortfolio(profile.profPortfolio);
   const professionalReputation = professionalStats ? {
     rating: professionalStats.notaMedia, reviewCount: professionalStats.avaliacoes,
@@ -1156,7 +1159,7 @@ function AccountDrawer({ open, suspended, onClose, uid, initialTab = "config", i
       className={`fixed inset-0 z-[100000] bg-white ${suspended ? "invisible" : ""}`}>
       <motion.aside ref={drawerScrollRef} initial={{ opacity: 0 }} animate={{ opacity: 1 }}
         className="h-[100dvh] w-full overflow-y-auto overscroll-contain bg-white text-slate-950" data-account-page={tab}>
-        {!(professionalMode && currentProfSection === "perfilProfissional" && workSetupReady) && !(tab === "patentes" && account) ? (
+        {!(professionalMode && currentProfSection === "perfilProfissional" && workSetupReady) && !(showPatentes && account) ? (
           <AccountHeader title={drawerPage.title} description={drawerPage.desc} onBack={back} />
         ) : null}
         <div className="mx-auto min-h-0 max-w-4xl pb-[max(1rem,env(safe-area-inset-bottom))]">
@@ -1175,7 +1178,7 @@ function AccountDrawer({ open, suspended, onClose, uid, initialTab = "config", i
               }}
               onLogout={() => { setLogoutError(""); setLogoutConfirmOpen(true); }} onDeleteAccount={() => openFromSettings("excluirConta")} />
           )}
-          {tab === "patentes" && (
+          {showPatentes && (
             <div className="px-3 pt-[max(0.75rem,env(safe-area-inset-top))]">
               {account ? <PainelPatentes accountStats={account} isProfissional={profile.isProfissional} onBack={back} />
                 : <ListPanelSkeleton label="Carregando patentes" rows={3} />}

@@ -1,5 +1,7 @@
 'use client'
 
+import { PATENTES_UI_ENABLED } from '@/lib/patentesVisibility'
+
 export const XP_POR_NIVEL = {
   1: 0,
   2: 200,
@@ -117,6 +119,8 @@ export default function Patente({
   showLabel = true,
   pulse = true,
 }) {
+  if (!PATENTES_UI_ENABLED) return null
+
   const n = clampNivel(nivel)
   const visual = getPatenteVisual(tipo, n)
   const nome = getPatenteTitle(tipo, n)

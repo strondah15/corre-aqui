@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef } from 'react'
 import Link from 'next/link'
 import WorkModalityBadge from './WorkModalityBadge'
+import { PATENTES_UI_ENABLED } from '@/lib/patentesVisibility'
 
 const iconPaths = {
   back: 'm14 6-6 6 6 6', next: 'm9 6 6 6-6 6', close: 'm6 6 12 12M18 6 6 18',
@@ -90,7 +91,8 @@ const profileGroups = [
   ]],
   ['Minha área de trabalho', [
     ['portfolio', 'briefcase', 'Portfólio de serviços'], ['agenda', 'calendar', 'Agenda'], ['ganhos', 'wallet', 'Ganhos'],
-    ['patentes', 'medal', 'Patentes'], ['avaliacoes', 'star', 'Avaliações recebidas'],
+    ...(PATENTES_UI_ENABLED ? [['patentes', 'medal', 'Patentes']] : []),
+    ['avaliacoes', 'star', 'Avaliações recebidas'],
   ]],
   ['Gerenciamento', [
     ['assinaturas', 'card', 'Assinaturas e benefícios'], ['config', 'settings', 'Configurações'], ['ajuda', 'help', 'Ajuda e suporte'],
