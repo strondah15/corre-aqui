@@ -1,5 +1,11 @@
 const CHAT_ORIGINS = new Set(['cliente', 'corre', 'agenda', 'inbox'])
+const LIST_MODES = ['cliente', 'corre']
 const LIST_STATE_TTL_MS = 10 * 60_000
+export const LIST_RETURN_FLAG = 'correAqui:returningToList'
+
+export function listStateKeyForMode(mode) {
+  return `correAqui:listState:v2:${mode}`
+}
 
 export function normalizeChatOrigin(value, fallback = 'cliente') {
   const origin = String(value || '').trim().toLowerCase()
@@ -47,14 +53,27 @@ export function canGoBackToChatOrigin(navigation, location, returnHref) {
   }
 }
 
+export function readListState(storage, uid, mode, now = Date.now()) {
+  if (!uid || !LIST_MODES.includes(mode)) return null
+  try {
+    const state = JSON.parse(storage.getItem(listStateKeyForMode(mode)) || 'null')
+    if (state?.uid !== uid || !Number.isFinite(state.ts) || state.ts > now || now - state.ts > LIST_STATE_TTL_MS) return null
+    if (state.modoApp !== undefined && state.modoApp !== mode) return null
+    return state
+  } catch {
+    return null
+  }
+}
+
 export function savedListReturnMode(storage, uid, now = Date.now()) {
   if (!uid) return ''
-  const key = storage.getItem('correAqui:returningToList')
-  const mode = ['cliente', 'corre'].find((value) => key === 'correAqui:listState:v2:' + value)
-  if (!mode) return ''
-  const state = JSON.parse(storage.getItem(key) || 'null')
-  if (state?.uid === uid && Number.isFinite(state.ts) && state.ts <= now && now - state.ts <= LIST_STATE_TTL_MS) return mode
-  storage.removeItem('correAqui:returningToList')
+  try {
+    const key = storage.getItem(LIST_RETURN_FLAG)
+    if (!key) return ''
+    const mode = LIST_MODES.find((value) => key === listStateKeyForMode(value))
+    if (mode && readListState(storage, uid, mode, now)) return mode
+    storage.removeItem(LIST_RETURN_FLAG)
+  } catch {}
   return ''
 }
 

@@ -11,6 +11,13 @@ const account = {
   localId: uid, email, displayName, emailVerified: true,
   providerUserInfo: [{ providerId, rawId: uid, email, displayName }],
 }
+const secondaryAccount = {
+  ...account,
+  localId: 'performance-fixture-other',
+  email: 'performance-fixture-other@example.invalid',
+  displayName: 'Segunda Conta Sintética',
+  providerUserInfo: [{ providerId, rawId: 'performance-fixture-other', email: 'performance-fixture-other@example.invalid' }],
+}
 
 function install(origin, authKey, user, uid, trace, navigationData) {
   if (location.origin !== origin || window.top !== window) return
@@ -96,6 +103,7 @@ function install(origin, authKey, user, uid, trace, navigationData) {
       if (t !== 'd') return
       const { r, a, b } = d
       const scope = `${b.p ?? ''}/${b.t ?? ''}`
+      const delay = a === 'g' && b.p === '/publicProfiles/' + uid ? Number(counters.workProfileDelayMs) || 5 : 5
       setTimeout(() => {
         if (this.closed) return
         let result = null
@@ -129,7 +137,7 @@ function install(origin, authKey, user, uid, trace, navigationData) {
           this.receive({ t: 'd', d: { a: a === 'p' ? 'd' : 'm', b: { p: b.p, d: applied } } })
         }
         if (typeof r === 'number') this.receive({ t: 'd', d: { r, b: { s: 'ok', d: result } } })
-      }, 5)
+      }, delay)
     }
 
     close() {
@@ -142,7 +150,9 @@ function install(origin, authKey, user, uid, trace, navigationData) {
   }
 }
 
-export function browserFixtureSource(origin, { trace = false, navigation = false } = {}) {
+export function browserFixtureSource(origin, { trace = false, navigation = false, secondary = false } = {}) {
+  const identity = secondary ? secondaryAccount : account
+  const { localId: uid, email, displayName } = identity
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
   const apiKey = 'offline-build-only'
   const seconds = Math.floor(Date.now() / 1_000)
@@ -158,9 +168,11 @@ export function browserFixtureSource(origin, { trace = false, navigation = false
   return `(${install.toString()})(${JSON.stringify(origin)}, ${JSON.stringify(`firebase:authUser:${apiKey}:[DEFAULT]`)}, ${JSON.stringify(user)}, ${JSON.stringify(uid)}, ${trace === true}, ${JSON.stringify(navigationData)});`
 }
 
-export function browserFixtureResponse(request, origin, { navigation = false } = {}) {
+export function browserFixtureResponse(request, origin, { navigation = false, secondary = false } = {}) {
   const url = new URL(request.url)
-  if (url.origin === 'https://identitytoolkit.googleapis.com' && url.pathname === '/v1/accounts:lookup') return { users: [account] }
+  if (url.origin === 'https://identitytoolkit.googleapis.com' && url.pathname === '/v1/accounts:lookup') {
+    return { users: [secondary ? secondaryAccount : account] }
+  }
   if (url.origin === origin && url.pathname === '/api/professional-search') {
     const results = navigation ? Array.from({ length: 4 }, (_, index) => ({
       uid: `fixture-directory-${index + 1}`,

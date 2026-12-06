@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises'
 import { runInNewContext } from 'node:vm'
 import test from 'node:test'
 import { usesAppLoginGate } from '../src/lib/authStartup.js'
-import { canGoBackToChatOrigin, prefetchChatRoute, savedListReturnMode } from '../src/lib/chatNavigation.js'
+import { canGoBackToChatOrigin, listStateKeyForMode, prefetchChatRoute, readListState, savedListReturnMode } from '../src/lib/chatNavigation.js'
+import { readAppModePreference, rememberAppModePreference } from '../src/lib/appMode.js'
 import { createSessionViewCache } from '../src/lib/sessionViewCache.js'
 
 test('as rotas autenticadas usam a mesma fronteira no layout e as públicas continuam acessíveis', async () => {
@@ -73,6 +74,36 @@ test('100 alternâncias em 30 minutos simulados mantêm a cache limitada e inval
   for (let i = 0; i < 11; i++) nextAccount.set('new' + i, i, 10_000)
   assert.equal(nextAccount.get('new0'), null)
   assert.equal(nextAccount.get('new10'), 10)
+})
+
+test('uma lista só restaura dados da modalidade e da conta que a gravaram', () => {
+  const clientKey = listStateKeyForMode('cliente')
+  const workerKey = listStateKeyForMode('corre')
+  const values = new Map([
+    [clientKey, JSON.stringify({ uid: 'cliente-a', modoApp: 'corre', tab: 'agenda', ts: 100 })],
+    [workerKey, JSON.stringify({ uid: 'cliente-a', modoApp: 'corre', tab: 'agenda', ts: 100 })],
+    ['correAqui:returningToList', clientKey],
+  ])
+  const storage = { getItem: (key) => values.get(key), removeItem: (key) => values.delete(key) }
+  assert.equal(readListState(storage, 'cliente-a', 'cliente', 101), null)
+  assert.equal(savedListReturnMode(storage, 'cliente-a', 101), '')
+  assert.equal(readListState(storage, 'cliente-a', 'corre', 101)?.tab, 'agenda')
+  assert.equal(readListState(storage, 'cliente-b', 'corre', 101), null)
+  assert.equal(readListState(storage, 'cliente-a', 'corre', 99), null)
+  assert.equal(readListState(storage, 'cliente-a', 'corre', 100 + 600_001), null)
+})
+
+test('cada UID conserva sua preferência e ignora o modo global e valores desconhecidos', () => {
+  const values = new Map([['modoApp', 'corre']])
+  const storage = { getItem: (key) => values.get(key), setItem: (key, value) => values.set(key, value) }
+  assert.equal(readAppModePreference('conta-a', storage), '')
+  rememberAppModePreference('conta-a', 'cliente', storage)
+  rememberAppModePreference('conta-b', 'corre', storage)
+  rememberAppModePreference('conta-a', 'profissional', storage)
+  assert.equal(readAppModePreference('conta-a', storage), 'cliente')
+  assert.equal(readAppModePreference('conta-b', storage), 'corre')
+  assert.equal(readAppModePreference('conta-c', storage), '')
+  assert.equal(readAppModePreference('', storage), '')
 })
 
 test('service worker fica neutro para APIs e serve apenas a página pública quando uma navegação perde conexão', async () => {

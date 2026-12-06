@@ -288,7 +288,7 @@ function LoginGate({ pathname, children }) {
     try {
       const cacheBelongsToUser = localStorage.getItem('meuId') === firebaseUser.uid
       if (!cacheBelongsToUser) {
-        ;['fotoURL', 'fotoUrl', 'avatarURL', 'avatarEmoji', 'emoji'].forEach((key) => localStorage.removeItem(key))
+        ;['fotoURL', 'fotoUrl', 'avatarURL', 'avatarEmoji', 'emoji', 'modoApp'].forEach((key) => localStorage.removeItem(key))
       }
       localStorage.setItem('meuNome', firebaseUser.displayName || 'Usuário')
       localStorage.setItem('meuId', firebaseUser.uid)

@@ -59,7 +59,8 @@ import { registrarMensagemSistemaConfiavel } from '@/lib/trustedSystemChat'
 import { saveCanonicalServiceRating } from '@/lib/serviceRatings'
 import { getIndexedPublicPedidoIds, getIndexedPublicPedidoRevisionKey, isPedidoParticipant } from '@/lib/conversations'
 import { subscribeSessionEnding } from '@/lib/sessionLogout'
-import { createChatHref, getChatOriginFromContext, prefetchChatRoute } from '@/lib/chatNavigation'
+import { createChatHref, getChatOriginFromContext, LIST_RETURN_FLAG, listStateKeyForMode, prefetchChatRoute, readListState } from '@/lib/chatNavigation'
+import { normalizeAppMode } from '@/lib/appMode'
 import { ensureClientDirectRequestAccess } from '@/lib/subscriptionClient'
 import { attendancePricePresentation } from '@/lib/attendancePricing'
 import { summarizeAttendanceEarnings } from '@/lib/attendanceEarnings'
@@ -159,8 +160,6 @@ const DEBUG_PRESENCE =
   process.env.NODE_ENV !== 'production' || process.env.NEXT_PUBLIC_DEBUG_PRESENCE === 'true'
 const DEBUG_NAV_PERF = process.env.NODE_ENV !== 'production'
 const DEBUG_PUBLIC_REQUESTS = process.env.NODE_ENV !== 'production'
-const LIST_STATE_PREFIX = 'correAqui:listState:v2'
-const LIST_RETURN_FLAG = 'correAqui:returningToList'
 const PEDIDOS_PAGE_SIZE = 10
 const RECENT_DIRECTORY_PROFILE_LIMIT = 48
 const ONLINE_PROFILE_LIMIT = 48
@@ -1275,11 +1274,12 @@ function GlobalProfileFab({ fotoURL, avatarEmoji, iniciais, count = 0, onClick, 
 
 export default function Mapadinamico({ initialMode = 'corre', clientHome: ClientHome = LazyClienteHome, onBackToMode } = {}) {
   const router = useRouter()
+  const entryMode = normalizeAppMode(initialMode) || 'corre'
   const [tab, setTab] = useState('corre') // corre | inbox | agenda
   const [correCommunicationTab, setCorreCommunicationTab] = useState('conversations')
   const [clientePainelBaixo, setClientePainelBaixo] = useState('') // '' | meusPedidos | conversas
 
-  const [modoApp, setModoApp] = useState(initialMode === 'cliente' || initialMode === 'corre' ? initialMode : 'corre') // cliente | corre
+  const [modoApp, setModoApp] = useState(entryMode)
   const [openPerfil, setOpenPerfil] = useState(false)
   const [openProfileMenu, setOpenProfileMenu] = useState(false)
   const [perfilInitialTab, setPerfilInitialTab] = useState('config')
@@ -1442,7 +1442,6 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
   const lastScrollYRef = useRef(0)
   const lastListStateSaveAtRef = useRef(0)
   const buscaCorreTopoRef = useRef(null)
-  const listStateKey = useMemo(() => `${LIST_STATE_PREFIX}:${initialMode}`, [initialMode])
 
   useEffect(() => {
     const timer = window.setInterval(() => setPedidosFreshnessNow(Date.now()), 60 * 1000)
@@ -1476,9 +1475,10 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
   }, [pedidosParticipantes, meuId])
 
   const saveListState = useCallback((markReturning = false) => {
-    if (typeof window === 'undefined' || !meuId) return
+    if (typeof window === 'undefined' || !meuId || auth.currentUser?.uid !== meuId) return
 
     try {
+      const listStateKey = listStateKeyForMode(modoApp)
       window.sessionStorage.setItem(
         listStateKey,
         JSON.stringify({
@@ -1499,18 +1499,16 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
         window.sessionStorage.setItem(LIST_RETURN_FLAG, listStateKey)
       }
     } catch {}
-  }, [busca, cardAbertoId, categoriaFiltro, clientePainelBaixo, filtro, listStateKey, meuId, modoApp, tab])
+  }, [busca, cardAbertoId, categoriaFiltro, clientePainelBaixo, filtro, meuId, modoApp, tab])
 
   useEffect(() => {
-    if (typeof window === 'undefined' || !meuId) return undefined
+    if (typeof window === 'undefined' || !meuId || auth.currentUser?.uid !== meuId) return undefined
 
     try {
-      const raw = window.sessionStorage.getItem(listStateKey)
-      const saved = raw ? JSON.parse(raw) : null
-      if (!saved || Date.now() - Number(saved.ts || 0) > 10 * 60 * 1000) return undefined
-      if (String(saved.uid || '') !== String(meuId)) return undefined
+      const listStateKey = listStateKeyForMode(entryMode)
+      const saved = readListState(window.sessionStorage, meuId, entryMode)
+      if (!saved) return undefined
 
-      if (saved.modoApp === 'cliente' || saved.modoApp === 'corre') setModoApp(saved.modoApp)
       if (saved.tab) setTab(saved.tab)
       if (saved.filtro) setFiltro(saved.filtro)
       if (typeof saved.busca === 'string') setBusca(saved.busca)
@@ -1535,7 +1533,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
       }
 
       const tryRestore = (attempt = 0) => {
-        if (cancelled) return
+        if (cancelled || auth.currentUser?.uid !== meuId) return
 
         const doc = document.documentElement
         const maxY = Math.max(0, doc.scrollHeight - window.innerHeight)
@@ -1566,7 +1564,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
       }
     } catch {}
     return undefined
-  }, [listStateKey, meuId])
+  }, [entryMode, meuId])
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined
@@ -1597,6 +1595,10 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
      ✅ VOLTAR LIMPO PRA TELA DAS ABAS
   ======================= */
   const voltarModoLimpo = useCallback(() => {
+    saveListState()
+    try {
+      window.sessionStorage.removeItem(LIST_RETURN_FLAG)
+    } catch {}
     setOpenPerfil(false)
     setOpenIA(false)
     setMapItem(null)
@@ -1605,7 +1607,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
     if (typeof onBackToMode === 'function') {
       onBackToMode()
     }
-  }, [onBackToMode])
+  }, [onBackToMode, saveListState])
 
   const abrirCriacaoCliente = useCallback(() => setOpenIA(true), [])
   const abrirMapaCliente = useCallback(() => setOpenMapaAoVivo(true), [])
@@ -1703,31 +1705,19 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
     } catch {}
   }, [openPerfil, meuId, meuUserProfile, usersObj])
 
-  /* =======================
-     modoApp (prioriza initialMode)
-  ======================= */
   useEffect(() => {
-    if (initialMode === 'cliente' || initialMode === 'corre') {
-      setModoApp(initialMode)
-      return
-    }
-
-    try {
-      const saved = localStorage.getItem('modoApp')
-      if (saved === 'cliente' || saved === 'corre') setModoApp(saved)
-    } catch {}
-  }, [initialMode])
+    setModoApp(entryMode)
+  }, [entryMode])
 
   useEffect(() => {
     setCorreDisponivel(getUserOnlinePreference())
   }, [])
 
   useEffect(() => {
-    try {
-      localStorage.setItem('modoApp', modoApp)
-    } catch {}
-
     if (meuId && auth.currentUser?.uid === meuId) {
+      try {
+        localStorage.setItem('modoApp', modoApp)
+      } catch {}
       const agoraPresence = Date.now()
       const onlineNow = modoApp === 'corre' && correDisponivel && getUserOnlinePreference()
       debugPresence('uid atual', meuId)
@@ -1759,6 +1749,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
     let off = () => {}
     try {
       off = onAuthStateChanged(auth, (u) => {
+        if (auth.currentUser !== u) return
         setAuthReady(true)
         setUnreadInbox(0)
         setCorreNoticesOpen(false)
@@ -4077,7 +4068,7 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
   )
 
   return (
-    <div className={`relative min-h-[100dvh] overflow-x-hidden text-slate-900 corre-aqui-no-select ${modoApp === 'corre' ? 'bg-[#eef7fc]' : 'bg-white md:bg-[#050b12]'}`}>
+    <div data-app-mode={modoApp} className={`relative min-h-[100dvh] overflow-x-hidden text-slate-900 corre-aqui-no-select ${modoApp === 'corre' ? 'bg-[#eef7fc]' : 'bg-white md:bg-[#050b12]'}`}>
       <div className={`pointer-events-none absolute inset-0 z-0 min-h-full ${modoApp === 'corre' ? 'bg-[linear-gradient(180deg,#dff2fc_0%,#f7fbfe_48%,#eef7fc_100%)]' : 'bg-white md:bg-[linear-gradient(135deg,#06111a_0%,#071724_46%,#050812_100%)]'}`} />
       <style>{`
         .corre-aqui-no-select,

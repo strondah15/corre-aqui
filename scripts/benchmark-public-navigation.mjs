@@ -9,6 +9,7 @@ import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { browserFixtureResponse, browserFixtureSource } from './lib/benchmark-browser-fixture.mjs'
 import { benchmarkAuthenticatedNavigation } from './lib/benchmark-authenticated-navigation.mjs'
+import { testModeRoutingInBrowser } from './lib/test-mode-routing-browser.mjs'
 
 const targetOrigin = new URL(process.argv[2] ?? 'http://127.0.0.1:3310')
 const cycles = Number(process.argv[3] ?? 50)
@@ -17,6 +18,7 @@ const useFixture = process.env.CORRE_PERF_LOCAL_FIXTURE === '1'
 const traceStartup = useFixture && process.env.CORRE_PERF_TRACE_STARTUP === '1'
 const smokeMap = traceStartup && process.env.CORRE_PERF_SMOKE_MAP === '1'
 const authenticatedNavigation = useFixture && process.env.CORRE_PERF_AUTH_NAVIGATION === '1'
+const testModeRouting = useFixture && process.env.CORRE_TEST_MODE_ROUTING === '1'
 const repeats = traceStartup ? Number(process.env.CORRE_PERF_STARTUP_REPEATS || 1) : 1
 const traceImage = traceStartup && process.env.CORRE_PERF_IMAGE_TRACE === '1'
 assert.match(targetOrigin.origin, /^http:\/\/127\.0\.0\.[12]:\d+$/)
@@ -204,8 +206,12 @@ async function run() {
     })
 
     await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] })
+    let secondaryFixture = false
+    const useNavigationData = authenticatedNavigation || testModeRouting
     cdp.on('Fetch.requestPaused', ({ requestId, request }) => {
-      const fixtureResponse = useFixture ? browserFixtureResponse(request, origin.origin, { navigation: authenticatedNavigation }) : null
+      const fixtureResponse = useFixture ? browserFixtureResponse(request, origin.origin, {
+        navigation: useNavigationData, secondary: secondaryFixture,
+      }) : null
       if (fixtureResponse) {
         const responseHeaders = [
           { name: 'content-type', value: 'application/json' },
@@ -222,9 +228,12 @@ async function run() {
       cdp.send(action, local ? { requestId } : { requestId, errorReason: 'BlockedByClient' }).catch(() => {})
     })
 
-    if (useFixture) await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
-      source: browserFixtureSource(origin.origin, { trace: traceStartup, navigation: authenticatedNavigation }),
+    const installFixture = () => cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: browserFixtureSource(origin.origin, {
+        trace: traceStartup, navigation: useNavigationData, secondary: secondaryFixture,
+      }),
     })
+    let fixtureScript = useFixture ? await installFixture() : null
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `
       globalThis.__correPerf = {
         documentId: Math.random().toString(36), lcpMs: 0, cls: 0, longTasks: 0, longTaskMs: 0, interactions: [],
@@ -326,6 +335,26 @@ async function run() {
     const navigate = (url) => cdp.send('Page.navigate', { url: `${origin.origin}${url}` })
     const waitFor = (pathname) => until(() => evaluate(`location.pathname === ${JSON.stringify(pathname)} && document.readyState === 'complete' && document.body.innerText.length > 40`), `abrir ${pathname}`)
     const afterPaint = () => evaluate('new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))', true)
+    if (testModeRouting) {
+      try {
+        await testModeRoutingInBrowser({
+          cdp, evaluate, until, navigate, afterPaint,
+          async changeFixtureAccount(secondary) {
+            await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: fixtureScript.identifier })
+            secondaryFixture = secondary
+            fixtureScript = await installFixture()
+          },
+        })
+      } catch (error) {
+        const page = await evaluate(`({
+          path: location.pathname, heading: document.querySelector('h1')?.textContent,
+          fixtureReady: Boolean(window.__correFixture),
+        })`).catch(() => null)
+        console.error(JSON.stringify({ page, exceptions: Object.fromEntries(exceptionTypes) }))
+        throw error
+      }
+      return
+    }
     const currentPerf = () => evaluate('globalThis.__correPerf')
     const mem = async () => {
       await cdp.send('HeapProfiler.collectGarbage')

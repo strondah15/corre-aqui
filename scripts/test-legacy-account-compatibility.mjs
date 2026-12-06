@@ -64,7 +64,7 @@ for (const field of ['legacyRoleDetected', 'canonicalRole', 'publicProfileExists
 }
 assert.match(modeGate, /resolveLegacyAccountState/)
 assert.match(map, /uid:\s*meuId[\s\S]*sessionStorage\.setItem/, 'estado de lista é associado à conta atual')
-assert.match(map, /String\(saved\.uid \|\| ''\) !== String\(meuId\)/, 'filtro salvo de outra conta não é restaurado')
+assert.match(map, /readListState\(window\.sessionStorage, meuId, entryMode\)/, 'restauração de filtros usa a conta e o modo de entrada')
 assert.match(map, /<ModalIA[\s\S]*meuId=\{meuId\}[\s\S]*meuNome=\{meuNome\}/, 'writer recebe identidade reativa da autenticação')
 assert.match(modal, /auth\.currentUser\?\.uid/)
 assert.match(modal, /authenticatedUid !== meuId/)

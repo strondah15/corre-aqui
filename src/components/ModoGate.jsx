@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Image from 'next/image'
 import dynamic from 'next/dynamic'
 import { motion } from 'framer-motion'
@@ -27,7 +27,8 @@ import {
   safePublicText,
 } from '@/lib/publicWorkProfile'
 import { resolveLegacyAccountState } from '@/lib/legacyAccountState'
-import { savedListReturnMode } from '@/lib/chatNavigation'
+import { LIST_RETURN_FLAG, savedListReturnMode } from '@/lib/chatNavigation'
+import { normalizeAppMode, readAppModePreference, rememberAppModePreference } from '@/lib/appMode'
 import { activateProfessionalTrial } from '@/lib/subscriptionClient'
 
 const Mapadinamico = dynamic(() => import('@/components/Mapadinamico'), { loading: ClientHomeSkeleton })
@@ -169,6 +170,22 @@ function ModeCard({ id, mode, selected, onSelect, tutorialTarget }) {
 }
 
 const WORK_PROFILE_BLOCKED_STATUSES = new Set(['blocked', 'bloqueado', 'suspended', 'suspenso', 'deleted', 'deletado', 'removed', 'removido'])
+
+async function loadWorkModeProfile(uid) {
+  const [account, profile] = await Promise.all([
+    get(ref(database, `users/${uid}`)),
+    get(ref(database, `publicProfiles/${uid}`)),
+  ])
+  return { accountData: account.val() || {}, publicProfile: profile.val() || null }
+}
+
+function setModePickerLocation(open) {
+  const url = new URL(window.location.href)
+  if ((url.searchParams.get('modo') === 'escolher') === open) return
+  if (open) url.searchParams.set('modo', 'escolher')
+  else url.searchParams.delete('modo')
+  window.history.replaceState(window.history.state, '', url)
+}
 
 function pickProfessionFromSources(publicProfile = {}, accountData = {}) {
   const profile = accountData?.profile || {}
@@ -623,7 +640,6 @@ function QuickWorkProfileSetup({ uid, authUser, accountData, publicProfile, onBa
       })
 
       await update(ref(database, `users/${uid}`), {
-        preferredMode: 'corre',
         workProfileStatus: 'quick_complete',
         isCorre: payload.isCorre === true,
         isProfissional: payload.isProfissional === true,
@@ -669,10 +685,6 @@ function QuickWorkProfileSetup({ uid, authUser, accountData, publicProfile, onBa
       if (payload.isProfissional) profilePatch.profRegiao = payload.regiao
 
       await update(ref(database, `users/${uid}/profile`), profilePatch)
-
-      try {
-        localStorage.setItem('modoApp', 'corre')
-      } catch {}
 
       onSaved?.(payload)
     } catch (err) {
@@ -865,136 +877,148 @@ export default function ModoGate() {
   const [selectedMode, setSelectedMode] = useState('cliente')
   const [stage, setStage] = useState('select')
   const [openPerfilGlobal, setOpenPerfilGlobal] = useState(false)
-  const [uid, setUid] = useState(null)
   const [authUser, setAuthUser] = useState(null)
-  const [accountData, setAccountData] = useState({})
-  const [publicProfile, setPublicProfile] = useState(null)
+  const uid = authUser?.uid || null
+  const [workProfileSetup, setWorkProfileSetup] = useState(null)
   const [checkingWorkProfile, setCheckingWorkProfile] = useState(false)
   const [workProfileError, setWorkProfileError] = useState('')
-
-  useEffect(() => onAuthStateChanged(auth, (user) => {
-    if (auth.currentUser !== user) return
-    setUid(user?.uid || null)
-    setAuthUser(user || null)
-    setWorkProfileError('')
-    setAccountData({})
-    setPublicProfile(null)
-  }), [])
+  const modeIntent = useRef(0)
+  const isCurrentIntent = useCallback((user, intent) => (
+    Boolean(user) && auth.currentUser === user && modeIntent.current === intent
+  ), [])
 
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem('modoApp')
-      if (saved === 'cliente' || saved === 'corre') setSelectedMode(saved)
-    } catch {}
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      if (auth.currentUser !== user) return
+      modeIntent.current += 1
+      setAuthUser(user || null)
+      setStage('select')
+      setSelectedMode('cliente')
+      setWorkProfileSetup(null)
+      setCheckingWorkProfile(false)
+      setWorkProfileError('')
+    })
+    return () => {
+      modeIntent.current += 1
+      unsubscribe()
+    }
   }, [])
 
   useEffect(() => {
-    try {
-      const mode = savedListReturnMode(sessionStorage, auth.currentUser?.uid)
-      if (mode) {
-        setSelectedMode(mode)
-        setStage('app')
+    if (!uid || new URLSearchParams(window.location.search).get('modo') === 'escolher') return
+    const intent = modeIntent.current
+
+    const restoreMode = async () => {
+      if (!isCurrentIntent(authUser, intent)) return
+      let returnMode = ''
+      try {
+        returnMode = savedListReturnMode(window.sessionStorage, uid)
+      } catch {}
+      const storedMode = readAppModePreference(uid)
+      const mode = returnMode || storedMode || normalizeAppMode((await get(ref(database, `users/${uid}/preferredMode`))).val())
+      if (!mode || !isCurrentIntent(authUser, intent)) return
+
+      if (mode === 'corre') {
+        const { accountData, publicProfile } = await loadWorkModeProfile(uid)
+        if (!canAppearInPublicDirectory(publicProfile, accountData) || !isCurrentIntent(authUser, intent)) return
       }
-    } catch {}
-  }, [])
+
+      if (!returnMode && !storedMode) rememberAppModePreference(uid, mode)
+      setSelectedMode(mode)
+      setStage('app')
+    }
+    void Promise.resolve().then(restoreMode).catch(() => {})
+  }, [authUser, isCurrentIntent, uid])
 
   useEffect(() => {
-    if (stage !== 'app' || selectedMode !== 'corre' || typeof window === 'undefined') return
+    if (stage !== 'app' || selectedMode !== 'corre' || !authUser || auth.currentUser !== authUser) return
     activateProfessionalTrial().catch((error) => {
       console.warn('[ASSINATURA] não foi possível iniciar/verificar o período profissional:', error?.message || error)
     })
     window.dispatchEvent(new CustomEvent('correaqui:push-context', {
       detail: { context: 'modo_trabalhar' },
     }))
-  }, [stage, selectedMode])
+  }, [authUser, stage, selectedMode])
 
-  const persistPreferredMode = useCallback(async (mode) => {
-    if (!uid) return
-    try {
-      await update(ref(database, `users/${uid}`), {
-        preferredMode: mode,
-        modoAtual: mode,
-        atualizadoEm: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      })
-    } catch (error) {
-      console.warn('[MODO] nao foi possivel salvar preferencia', error)
-    }
-  }, [uid])
+  const abrirApp = useCallback((mode, user, intent) => {
+    if (!isCurrentIntent(user, intent)) return
 
-  const abrirApp = useCallback((mode) => {
+    rememberAppModePreference(user.uid, mode)
+    setModePickerLocation(false)
+    setSelectedMode(mode)
     try {
       localStorage.setItem('modoApp', mode)
     } catch {}
-    setSelectedMode(mode)
+    void update(ref(database, `users/${user.uid}`), {
+      preferredMode: mode,
+      modoAtual: mode,
+      atualizadoEm: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }).catch((error) => console.warn('[MODO] nao foi possivel salvar preferencia', error?.code || 'update_failed'))
+
+    const enter = () => {
+      if (isCurrentIntent(user, intent)) setStage('app')
+    }
 
     if (mode === 'cliente' && deveMostrarIntroCliente()) {
-      promptClientTutorialIntro({
-        onLater: () => setStage('app'),
-      })
+      promptClientTutorialIntro({ onLater: enter })
       return
     }
 
     if (mode === 'corre' && deveMostrarIntroTrabalhar()) {
-      promptWorkerTutorialIntro({
-        onLater: () => setStage('app'),
-      })
+      promptWorkerTutorialIntro({ onLater: enter })
       return
     }
 
-    setStage('app')
-  }, [])
+    enter()
+  }, [isCurrentIntent])
 
-  const continuar = async (mode = selectedMode) => {
-    if (!authUser || auth.currentUser !== authUser || !uid) return
+  const continuar = async (mode) => {
+    if (!normalizeAppMode(mode) || !authUser || auth.currentUser !== authUser) return
+    const intent = ++modeIntent.current
+    try {
+      window.sessionStorage.removeItem(LIST_RETURN_FLAG)
+    } catch {}
     setWorkProfileError('')
     setSelectedMode(mode)
-    await persistPreferredMode(mode)
-    if (auth.currentUser !== authUser) return
+    setCheckingWorkProfile(mode === 'corre')
 
     if (mode === 'cliente') {
-      abrirApp(mode)
+      abrirApp(mode, authUser, intent)
       return
     }
 
-    if (!uid || !authUser?.uid) {
-      setWorkProfileError('Entre com sua conta para criar o perfil Corre/Pro.')
-      return
-    }
-
-    setCheckingWorkProfile(true)
     try {
-      const [accountSnap, publicSnap] = await Promise.all([
-        get(ref(database, `users/${uid}`)).catch(() => null),
-        get(ref(database, `publicProfiles/${uid}`)).catch(() => null),
-      ])
-      if (auth.currentUser !== authUser) return
-      const nextAccount = accountSnap?.val?.() || accountData || {}
-      const nextPublicProfile = publicSnap?.val?.() || null
-      setAccountData(nextAccount)
-      setPublicProfile(nextPublicProfile)
+      const { accountData, publicProfile } = await loadWorkModeProfile(authUser.uid)
+      if (!isCurrentIntent(authUser, intent)) return
 
-      if (canAppearInPublicDirectory(nextPublicProfile, nextAccount)) {
-        abrirApp('corre')
+      if (canAppearInPublicDirectory(publicProfile, accountData)) {
+        abrirApp(mode, authUser, intent)
         return
       }
 
-      const status = normalizeProfileStatus(nextPublicProfile || {})
+      const status = normalizeProfileStatus(publicProfile || {})
       if (WORK_PROFILE_BLOCKED_STATUSES.has(status)) {
         setWorkProfileError('Seu perfil publico esta bloqueado ou suspenso. Fale com o suporte antes de aparecer para clientes.')
         return
       }
 
+      setWorkProfileSetup({ accountData, publicProfile, intent })
       setStage('work-profile')
     } catch (error) {
-      console.error('[PUBLIC_PROFILE] erro ao verificar perfil publico', error)
+      if (!isCurrentIntent(authUser, intent)) return
+      console.error('[PUBLIC_PROFILE] erro ao verificar perfil publico', error?.code || 'read_failed')
       setWorkProfileError('Nao foi possivel verificar seu perfil publico agora.')
     } finally {
-      setCheckingWorkProfile(false)
+      if (isCurrentIntent(authUser, intent)) setCheckingWorkProfile(false)
     }
   }
 
   const voltarParaAbas = () => {
+    modeIntent.current += 1
+    setModePickerLocation(true)
+    setCheckingWorkProfile(false)
+    setWorkProfileSetup(null)
     setStage('select')
   }
 
@@ -1002,27 +1026,26 @@ export default function ModoGate() {
     return <Mapadinamico initialMode={selectedMode} onBackToMode={voltarParaAbas} />
   }
 
-  if (stage === 'work-profile') {
+  if (stage === 'work-profile' && workProfileSetup) {
     return (
       <QuickWorkProfileSetup
         uid={uid}
         authUser={authUser}
-        accountData={accountData}
-        publicProfile={publicProfile}
-        onBack={() => setStage('select')}
-        onSaved={(payload) => {
-          setPublicProfile(payload)
-          setStage('work-profile-success')
+        accountData={workProfileSetup.accountData}
+        publicProfile={workProfileSetup.publicProfile}
+        onBack={voltarParaAbas}
+        onSaved={() => {
+          if (isCurrentIntent(authUser, workProfileSetup.intent)) setStage('work-profile-success')
         }}
       />
     )
   }
 
-  if (stage === 'work-profile-success') {
+  if (stage === 'work-profile-success' && workProfileSetup) {
     return (
       <QuickWorkProfileSuccess
-        onContinue={() => abrirApp('corre')}
-        onBack={() => setStage('select')}
+        onContinue={() => abrirApp('corre', authUser, workProfileSetup.intent)}
+        onBack={voltarParaAbas}
       />
     )
   }
