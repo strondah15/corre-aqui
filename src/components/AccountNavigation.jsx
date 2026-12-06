@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef } from 'react'
 import Link from 'next/link'
+import WorkModalityBadge from './WorkModalityBadge'
 
 const iconPaths = {
   back: 'm14 6-6 6 6 6', next: 'm9 6 6 6-6 6', close: 'm6 6 12 12M18 6 6 18',
@@ -11,6 +12,7 @@ const iconPaths = {
   list: 'M6 4h12v16H6zM9 8h6m-6 4h6m-6 4h4',
   heart: 'M20.8 5.8a5 5 0 0 0-7 0l-1.8 1.8-1.8-1.8a5 5 0 0 0-7 7l8.8 8.3 8.8-8.3a5 5 0 0 0 0-7Z',
   star: 'm12 3 2.8 5.8 6.4.9-4.6 4.5 1.1 6.3-5.7-3-5.7 3 1.1-6.3-4.6-4.5 6.4-.9Z',
+  medal: 'M8 3l2 7m6-7-2 7m-7 5a5 5 0 1 0 10 0 5 5 0 0 0-10 0Zm4 0 1 1 2-2',
   briefcase: 'M3 8h18v12H3zM8 8V5h8v3M3 13h18m-9 0v3',
   calendar: 'M4 6h16v15H4zM8 3v6m8-6v6M4 11h16m-12 4h2m4 0h2',
   wallet: 'M20 8V6H6a3 3 0 0 0-3 3v9a2 2 0 0 0 2 2h15V8H6a2 2 0 0 1 0-4h12m2 8h-6a2 2 0 0 0 0 4h6',
@@ -48,10 +50,13 @@ export function AccountSwitch({ title, checked, disabled, onChange }) {
   </button>
 }
 
-export function AccountRow({ icon, title, description, count, onClick, href, disabled, children }) {
-  const classes = 'flex min-h-[51px] w-full min-w-0 items-center gap-3 px-2 py-2 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-700 sm:px-3'
+export function AccountRow({ icon, title, description, count, onClick, href, disabled, children, compact = false }) {
+  const classes = 'flex w-full min-w-0 items-center text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-700 ' +
+    (compact ? 'min-h-11 gap-2.5 px-1.5 py-1.5' : 'min-h-[51px] gap-3 px-2 py-2 sm:px-3')
   const content = <>
-    <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-blue-50 text-blue-700"><AccountIcon name={icon} /></span>
+    <span className={compact ? 'grid size-6 shrink-0 place-items-center text-blue-800' : 'grid size-8 shrink-0 place-items-center rounded-lg bg-blue-50 text-blue-700'}>
+      <AccountIcon name={icon} className={compact ? 'size-[18px]' : undefined} />
+    </span>
     <span className="min-w-0 flex-1">
       <span className="block text-sm font-bold leading-tight text-slate-950">{title}</span>
       {description ? <span className="mt-1 block text-xs leading-snug text-slate-600">{description}</span> : null}
@@ -83,16 +88,16 @@ const profileGroups = [
     ['dados', 'user', 'Dados pessoais'], ['enderecos', 'pin', 'Meus endereços'], ['pedidos', 'list', 'Meus pedidos'],
     ['favoritos', 'heart', 'Favoritos'], ['avaliacoesCliente', 'star', 'Avaliações como cliente'],
   ]],
-  ['Área profissional', [
-    ['perfilProfissional', 'user', 'Meu perfil profissional'], ['portfolio', 'briefcase', 'Portfólio de serviços'],
-    ['agenda', 'calendar', 'Agenda'], ['ganhos', 'wallet', 'Ganhos'], ['avaliacoes', 'star', 'Avaliações recebidas'],
+  ['Minha área de trabalho', [
+    ['portfolio', 'briefcase', 'Portfólio de serviços'], ['agenda', 'calendar', 'Agenda'], ['ganhos', 'wallet', 'Ganhos'],
+    ['patentes', 'medal', 'Patentes'], ['avaliacoes', 'star', 'Avaliações recebidas'],
   ]],
   ['Gerenciamento', [
     ['assinaturas', 'card', 'Assinaturas e benefícios'], ['config', 'settings', 'Configurações'], ['ajuda', 'help', 'Ajuda e suporte'],
   ]],
 ]
 
-export function AccountProfileMenu({ open, onClose, onNavigate, name, photo, initials, rating, reviewCount, presence, counts }) {
+export function AccountProfileMenu({ open, onClose, onNavigate, name, photo, initials, rating, reviewCount, presence, counts, workProfileReady, isCorre, isProfissional }) {
   const titleId = useId()
   const panel = useRef(null)
   const close = useRef(null)
@@ -117,29 +122,39 @@ export function AccountProfileMenu({ open, onClose, onNavigate, name, photo, ini
   }, [open])
 
   if (!open) return null
+  const workActions = [
+    ['perfilProfissional', 'user', workProfileReady ? 'Meu perfil de trabalho' : 'Criar perfil de trabalho'],
+  ]
+  if (workProfileReady && isCorre !== isProfissional) workActions.push(isCorre
+    ? ['adicionarProfissional', 'briefcase', 'Também atuar como Profissional']
+    : ['adicionarCorre', 'bolt', 'Também atuar como Corre'])
   return (
     <div className="fixed inset-0 z-[100002] bg-slate-950/30 sm:px-4 sm:py-4" onClick={onClose}>
       <aside ref={panel} role="dialog" aria-modal="true" aria-labelledby={titleId} data-account-profile-menu="true"
         className="ml-auto flex h-full w-full max-w-[448px] flex-col overflow-hidden bg-white pt-[env(safe-area-inset-top)] sm:rounded-3xl sm:border sm:border-slate-200" onClick={(event) => event.stopPropagation()}>
-        <div className="flex shrink-0 items-center gap-3 border-b border-slate-200 px-4 py-4">
-          <div className="grid size-14 shrink-0 place-items-center overflow-hidden rounded-full border-2 border-[#ffd21a] bg-blue-50 text-base font-black text-blue-800">
+        <div className="flex shrink-0 items-start gap-2.5 border-b border-slate-200 px-3 py-2.5 sm:px-4">
+          <div className="grid size-11 shrink-0 place-items-center overflow-hidden rounded-full bg-blue-50 text-base font-black text-blue-800">
             {photo ? <span className="size-full bg-cover bg-center" style={{ backgroundImage: `url(${JSON.stringify(photo)})` }} aria-hidden="true" /> : initials || <AccountIcon name="user" />}
           </div>
           <div className="min-w-0 flex-1">
-            <h2 id={titleId} className="truncate text-lg font-black leading-tight text-slate-950">{name || 'Meu perfil'}</h2>
+            <h2 id={titleId} className="truncate text-base font-extrabold leading-tight text-slate-950">{name || 'Meu perfil'}</h2>
             <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-semibold text-slate-600">
               {reviewCount > 0 && rating > 0 ? <span className="inline-flex items-center gap-1"><AccountIcon name="star" className="size-4 text-amber-700" />{rating.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} ({reviewCount})</span> : null}
               {presence ? <span className="inline-flex items-center gap-1.5"><span className="size-2 rounded-full bg-emerald-600" aria-hidden="true" />{presence}</span> : null}
+              {workProfileReady && isCorre ? <WorkModalityBadge mode="corre" /> : null}
+              {workProfileReady && isProfissional ? <WorkModalityBadge mode="profissional" /> : null}
             </div>
           </div>
-          <button ref={close} type="button" onClick={onClose} aria-label="Fechar perfil" className="grid size-10 shrink-0 place-items-center rounded-full bg-slate-100 text-slate-700 hover:bg-slate-200 focus-visible:outline-2 focus-visible:outline-blue-700"><AccountIcon name="close" /></button>
+          <button ref={close} type="button" onClick={onClose} aria-label="Fechar perfil" className="grid size-11 shrink-0 place-items-center rounded-lg text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-blue-700"><AccountIcon name="close" /></button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
-          {profileGroups.map(([title, entries]) => (
-            <section key={title} className="border-b border-slate-200 pb-1 last:border-0">
-              <h3 className="mb-1 mt-4 border-l-[3px] border-[#ffd21a] pl-2 text-sm font-black text-blue-950">{title}</h3>
-              <div className="divide-y divide-slate-100 [&>button]:min-h-11 [&>button]:py-1.5">
-                {entries.map(([key, icon, label]) => <AccountRow key={key} icon={icon} title={label} count={counts?.[key]} onClick={() => onNavigate(key)} />)}
+          {profileGroups.map(([title, entries], index) => (
+            <section key={title} className="border-b border-slate-200 py-1 last:border-0">
+              <h3 className="mt-2 border-l-2 border-[#ffd21a] pl-2 text-xs font-extrabold text-blue-950">{title}</h3>
+              <div className="divide-y divide-slate-100">
+                {(index === 1 ? [...workActions, ...entries] : entries).map(([key, icon, label]) => (
+                  <AccountRow compact key={key} icon={icon} title={label} count={counts?.[key]} onClick={() => onNavigate(key)} />
+                ))}
               </div>
             </section>
           ))}

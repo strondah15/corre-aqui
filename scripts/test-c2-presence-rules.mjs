@@ -250,6 +250,5 @@ for (const alias of [
 ]) {
   assert.match(publicProfileSource, new RegExp(`['"]${alias.replace('.', '\\\.')}['"]`), `alias legado ${alias} inventariado`)
 }
-assert.match(publicProfileSource, /showOnlineStatus: true/, 'novo perfil de trabalho nasce com preferencia online canonica')
 
 console.log('C2 estatico: matriz A/B/C, enumeracao e grade publica aproximada OK')

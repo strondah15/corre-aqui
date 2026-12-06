@@ -72,7 +72,7 @@ assert.deepEqual(visibleTo('B', { A: true }), ['A'], 'B ve A enquanto A esta onl
 const mocks = new Map([
   ['firebase/auth', 'export const signOut = (auth) => globalThis.__testSessionSignOut(auth)'],
   ['@/lib/firebase', 'export const database = {}; export const auth = globalThis.__testCadastroAuth'],
-  ['./firebaseDebug', 'export const ref = (_database, path) => path; export const remove = (path) => globalThis.__testSessionRemove(path); export const update = (path) => globalThis.__testCadastroUpdate(path); export const serverTimestamp = () => 1000'],
+  ['./firebaseDebug', 'export const ref = (_database, path) => path; export const remove = (path) => globalThis.__testSessionRemove(path); export const update = (path, payload) => globalThis.__testCadastroUpdate(path, payload); export const serverTimestamp = () => 1000'],
 ])
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -83,7 +83,7 @@ const hooks = registerHooks({
 })
 const { logoutFirebaseSession, subscribeSessionEnding } = await import('../src/lib/sessionLogout.js')
 globalThis.__testCadastroAuth = { currentUser: null }
-const { salvarCadastroPerfil } = await import('../src/lib/perfilCadastro.js')
+const { perfilInicialFromAuth, salvarCadastroPerfil } = await import('../src/lib/perfilCadastro.js')
 hooks.deregister()
 
 function storage(initial) {
@@ -191,6 +191,17 @@ try {
     await assert.rejects(staleSave, /A conta ativa mudou/)
     assert.deepEqual(writes, delayedPath === 'users/A/profile' ? ['users/A/profile'] : ['users/A/profile', 'users/A', 'usuariosOnline/A'])
     assert.equal(window.localStorage.getItem('meuId'), 'B', 'resposta antiga do cadastro não regrava a conta do navegador')
+  }
+  globalThis.__testCadastroAuth.currentUser = userA
+  const existing = { isCorre: true, isProfissional: true, plano: 'Premium', assinatura: { plano: 'Premium' } }
+  const form = { ...perfilInicialFromAuth(existing, userA), nome: 'Conta A', cidade: 'Recife' }
+  const savedFields = []
+  globalThis.__testCadastroUpdate = async (_path, payload) => savedFields.push(...Object.keys(payload))
+  await salvarCadastroPerfil({ uid: 'A', authUser: userA, form })
+  assert.equal(window.localStorage.getItem('modoApp'), 'corre')
+  assert.ok(savedFields.includes('cadastroCompleto'))
+  for (const field of ['isCorre', 'isProfissional', 'corre', 'profissional', 'plano', 'assinatura', 'notificacoes', 'agendaAberta']) {
+    assert.equal(savedFields.includes(field), false, `completar dados pessoais preserva ${field}`)
   }
 } finally {
   delete globalThis.window

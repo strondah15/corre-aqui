@@ -5517,7 +5517,10 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
         onClose={() => setOpenProfileMenu(false)}
         name={meuNome}
         photo={fotoURL}
-        initials={minhasIniciais}
+        initials={avatarEmoji || minhasIniciais}
+        isCorre={meuAccountState.isCorre}
+        isProfissional={meuAccountState.isProfissional}
+        workProfileReady={meuUserProfile?.workProfileStatus === 'quick_complete' || Boolean(meuPublicProfile?.workProfileCreated) || canAppearInPublicDirectory(meuPublicProfile, meuUserProfile || {})}
         rating={Number(profissionalStats?.notaMedia || 0)}
         reviewCount={Number(profissionalStats?.avaliacoes || 0)}
         presence={isOnlineRecente(availabilityProfilesObj?.[meuId], availabilityNow) ? "Online" : ""}
@@ -5525,8 +5528,10 @@ export default function Mapadinamico({ initialMode = 'corre', clientHome: Client
         onNavigate={(key) => {
           if (key === "pedidos") return abrirPainelCliente("meusPedidos");
           if (key === "agenda" || key === "ganhos") return abrirAreaProfissional(key);
-          const isWork = ["perfilProfissional", "portfolio", "avaliacoes"].includes(key);
-          abrirPerfilDrawer(isWork ? "profissional" : key, isWork ? key : "", { returnToMenu: true });
+          const isWork = ["perfilProfissional", "adicionarCorre", "adicionarProfissional", "portfolio", "avaliacoes"].includes(key);
+          abrirPerfilDrawer(isWork ? "profissional" : key, isWork ? key : "", {
+            returnToMenu: true, silentContextualTip: key !== "portfolio",
+          });
         }}
       />
 

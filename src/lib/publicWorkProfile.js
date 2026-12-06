@@ -1,6 +1,5 @@
 import { getCanonicalCategoryId, getCategoryById } from '@/constants/categories'
 import { resolveLegacyAccountState } from '@/lib/legacyAccountState'
-import { findProfessionById, sanitizeCustomProfession } from '@/constants/professions'
 import { getPublicAvailabilityLocation, PUBLIC_AVAILABILITY_TTL_MS } from '@/lib/publicAvailability'
 
 export const PUBLIC_WORK_PROFILE_TYPES = {
@@ -331,6 +330,10 @@ export function normalizeProfileStatus(profile = {}) {
       profile.status ||
       (profile.profileVisible === false || profile.visivel === false ? 'paused' : 'active')
   ).toLowerCase()
+}
+
+export function isPublicWorkProfileBlocked(profile) {
+  return profile?.accountSuspended === true || BLOCKED_STATUSES.has(normalizeProfileStatus(profile || {}))
 }
 
 export function normalizeWorkProfileType(profile = {}, fallback = {}) {
@@ -665,68 +668,4 @@ export function mergePublicProfileWithPresence(publicProfile = {}, presence = {}
   }
 
   return compactPayload(merged)
-}
-
-export function buildQuickPublicWorkProfilePayload({ uid, account = {}, form = {}, now = Date.now() }) {
-  const cleanUid = safePublicText(uid || account.uid || account.id)
-  const name = safePublicText(form.nome || account.nome || account.displayName || account.profile?.nome)
-  const type = form.profileType === PUBLIC_WORK_PROFILE_TYPES.PROFESSIONAL ? PUBLIC_WORK_PROFILE_TYPES.PROFESSIONAL : PUBLIC_WORK_PROFILE_TYPES.CORRE
-  const catalogProfession = findProfessionById(form.professionId)
-  const professionName = sanitizeCustomProfession(form.professionName || form.customProfession || catalogProfession?.name)
-  const professionId = catalogProfession?.id || ''
-  const professionSource = form.professionSource === 'custom' && professionName ? 'custom' : professionId ? 'catalog' : ''
-  const categoryId = getCanonicalCategoryId(catalogProfession?.categoryId || form.categoriaId || form.primaryCategoryId || '')
-  const category = getCategoryById(categoryId)
-  const city = safePublicText(form.cidade || form.city || account.cidade || account.profile?.cidade)
-  const neighborhood = safePublicText(form.bairro || form.neighborhood || account.bairro || account.profile?.bairro)
-  const photoURL = safePublicImageUrl(form.fotoURL || account.fotoURL || account.photoURL || account.profile?.fotoURL || account.profile?.photoURL)
-  const isCorre = type === PUBLIC_WORK_PROFILE_TYPES.CORRE
-  const isProfissional = type === PUBLIC_WORK_PROFILE_TYPES.PROFESSIONAL
-  const workTitle = professionName || category?.label || (isProfissional ? 'Profissional local' : 'Corre rapido')
-
-  return compactPayload(clearPrivatePublicProfileFields({
-    uid: cleanUid,
-    id: cleanUid,
-    nome: name,
-    displayName: name,
-    fotoURL: photoURL || null,
-    photoURL: photoURL || null,
-    avatar: photoURL || safePublicText(account.avatarEmoji || account.profile?.avatarEmoji),
-    avatarEmoji: safePublicText(account.avatarEmoji || account.profile?.avatarEmoji),
-    profileType: type,
-    workProfileType: type,
-    isCorre,
-    isProfissional,
-    primaryCategoryId: categoryId,
-    categoriaId: categoryId,
-    categoriaNome: category?.label || '',
-    professionId: professionId || null,
-    professionName: professionName || null,
-    professionSource: professionSource || null,
-    profissaoId: professionId || null,
-    profissaoNome: professionName || null,
-    customProfession: professionSource === 'custom' ? professionName : undefined,
-    correProfessionId: isCorre ? professionId : undefined,
-    correTitulo: isCorre ? workTitle : undefined,
-    profTitulo: isProfissional ? workTitle : undefined,
-    correCategorias: isCorre ? [categoryId] : [],
-    profCategorias: isProfissional ? [categoryId] : [],
-    cidade: city,
-    city,
-    bairro: neighborhood,
-    neighborhood,
-    regiao: neighborhood ? `${neighborhood}, ${city}` : city,
-    regionKeys: [city, neighborhood].map((value) => safePublicText(value).toLowerCase()).filter(Boolean),
-    visibility: 'public',
-    profileVisible: true,
-    visivel: true,
-    showOnlineStatus: true,
-    profileStatus: 'active',
-    publicProfileVersion: 1,
-    onboardingStatus: 'quick_complete',
-    workProfileCreated: true,
-    createdAt: now,
-    updatedAt: now,
-    atualizadoEm: now,
-  }))
 }

@@ -1,13 +1,11 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
   perfilInicialFromAuth,
   salvarCadastroPerfil,
-  TIPOS_CONTA,
 } from '@/lib/perfilCadastro'
-import { WORK_MODALITY_TONES } from './WorkModalityBadge'
 
 function Field({ label, children, hint }) {
   return (
@@ -37,6 +35,7 @@ export default function CadastroPerfilInicial({
   const [form, setForm] = useState(initial)
   const [salvando, setSalvando] = useState(false)
   const [erro, setErro] = useState('')
+  const salvandoRef = useRef(false)
 
   useEffect(() => {
     setForm(initial)
@@ -53,11 +52,13 @@ export default function CadastroPerfilInicial({
 
   const salvar = async (event) => {
     event.preventDefault()
+    if (salvandoRef.current) return
     if (!podeSalvar) {
       setErro('Preencha nome e cidade para entrar no Corre Aqui.')
       return
     }
 
+    salvandoRef.current = true
     try {
       setSalvando(true)
       const perfil = await salvarCadastroPerfil({ uid, authUser, form })
@@ -66,6 +67,7 @@ export default function CadastroPerfilInicial({
       console.error(err)
       setErro(err?.message || 'Não foi possível concluir o cadastro agora.')
     } finally {
+      salvandoRef.current = false
       setSalvando(false)
     }
   }
@@ -154,43 +156,7 @@ export default function CadastroPerfilInicial({
               </Field>
             </div>
 
-            <div className="mt-4 sm:mt-5">
-              <div className="mb-1.5 text-[10px] font-black uppercase tracking-[0.12em] text-slate-500 sm:mb-2 sm:text-xs sm:tracking-[0.14em]">
-                Como você quer começar?
-              </div>
-              <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
-                {Object.values(TIPOS_CONTA).map((tipo) => {
-                  const active = form.tipoConta === tipo.id
-                  return (
-                    <button
-                      key={tipo.id}
-                      type="button"
-                      onClick={() => setCampo('tipoConta', tipo.id)}
-                      aria-pressed={active}
-                      className={[
-                        'min-h-[72px] rounded-xl border p-2 text-left transition active:scale-[0.98] sm:min-h-[112px] sm:rounded-[22px] sm:p-4',
-                        active
-                          ? 'border-blue-300 ' + (WORK_MODALITY_TONES[tipo.id] || 'bg-blue-50')
-                          : 'border-blue-100 bg-white hover:bg-blue-50',
-                      ].join(' ')}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="line-clamp-2 text-[11px] font-black leading-tight text-blue-950 sm:text-sm">{tipo.titulo}</span>
-                        <span
-                          className={[
-                            'grid h-5 w-5 place-items-center rounded-full border text-[10px] font-black',
-                            active ? 'border-blue-200 bg-[#ffd91a] text-blue-950' : 'border-blue-100 text-transparent',
-                          ].join(' ')}
-                        >
-                          OK
-                        </span>
-                      </div>
-                      <p className="mt-1 text-[11px] leading-snug text-slate-700 sm:text-xs">{tipo.subtitulo}</p>
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
+            <p className="mt-4 text-xs text-slate-600">Depois de salvar seus dados, você pode contratar ou montar seu perfil de trabalho.</p>
 
             <Field label="Resumo curto" hint="Opcional. Aparece na ficha quando você trabalha pelo app.">
               <textarea

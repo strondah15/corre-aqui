@@ -1,8 +1,5 @@
 "use client";
 
-import { WORK_MODALITIES } from "@/lib/workModalities";
-import { WORK_MODALITY_TONES } from "./WorkModalityBadge";
-
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ref, get, onValue, update, set, runTransaction, serverTimestamp } from '@/lib/firebaseDebug';
@@ -29,6 +26,7 @@ import ProfessionalReputationSummary from "./ProfessionalReputationSummary";
 import { getCategoryById } from "@/constants/categories";
 import { openAssistantHelpCenter, startClientTutorial, startWorkerTutorial } from "@/components/tutorial/TutorialProvider";
 import { normalizeProfileStatus, projectPublicProfileForWrite, safePublicImageUrl } from "@/lib/publicWorkProfile";
+import { resolveLegacyAccountState } from "@/lib/legacyAccountState";
 import { logoutFirebaseSession } from "@/lib/sessionLogout";
 import { ListPanelSkeleton } from "@/components/LoadingSkeletons";
 import { AccountHeader, AccountIcon, AccountRow, AccountSwitch } from "@/components/AccountNavigation";
@@ -40,6 +38,12 @@ const SubscriptionStatusCard = dynamic(() => import("@/components/SubscriptionSt
   ssr: false,
 });
 const ServicePointMap = dynamic(() => import("./ServicePointMap"), { ssr: false });
+const WorkProfileSetup = dynamic(() => import("./WorkProfileSetup"), {
+  loading: () => <ListPanelSkeleton label="Carregando cadastro de trabalho" rows={3} />,
+});
+const PainelPatentes = dynamic(() => import("./PainelPatentes"), {
+  loading: () => <ListPanelSkeleton label="Carregando patentes" rows={3} />,
+});
 
 const defaultPrivacy = DEFAULT_ACCOUNT_PRIVACY;
 
@@ -122,51 +126,6 @@ function MiniSwitch({ checked, onChange, label }) {
         ].join(" ")}
       />
     </button>
-  );
-}
-
-function WorkModeIcon({ type }) {
-  const common = {
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth: "2.2",
-    strokeLinecap: "round",
-    strokeLinejoin: "round",
-  };
-  const icons = {
-    corre: (
-      <>
-        <circle {...common} cx="7" cy="16" r="2.2" />
-        <circle {...common} cx="17" cy="16" r="2.2" />
-        <path {...common} d="M9 16h4l2-6h2" />
-        <path {...common} d="M7 16l3.5-6H14l3 6" />
-        <path {...common} d="M11 7h3" />
-      </>
-    ),
-    profissional: (
-      <>
-        <path {...common} d="M8 8V6.5A2.5 2.5 0 0 1 10.5 4h3A2.5 2.5 0 0 1 16 6.5V8" />
-        <path {...common} d="M4.5 8h15v10.5A1.5 1.5 0 0 1 18 20H6a1.5 1.5 0 0 1-1.5-1.5V8Z" />
-        <path {...common} d="M4.5 13h15" />
-        <path {...common} d="M10 13v2h4v-2" />
-      </>
-    ),
-    ambos: (
-      <>
-        <circle {...common} cx="8" cy="9" r="3" />
-        <circle {...common} cx="16" cy="15" r="3" />
-        <path {...common} d="M10.2 11.2 13.8 13.8" />
-        <path {...common} d="M5 18c.8-2 2.2-3 4-3" />
-        <path {...common} d="M15 6c1.8 0 3.2 1 4 3" />
-      </>
-    ),
-    check: <path {...common} d="M5 12.5 9.5 17 19 7" />,
-  };
-
-  return (
-    <svg viewBox="0 0 24 24" className="h-5 w-5" aria-hidden="true">
-      {icons[type] || icons.profissional}
-    </svg>
   );
 }
 
@@ -382,7 +341,6 @@ function AccountDrawer({ open, suspended, onClose, uid, initialTab = "config", i
   const router = useRouter();
   const [tab, setTab] = useState("config");
   const [profSection, setProfSection] = useState("");
-  const [professionalProfileStep, setProfessionalProfileStep] = useState("choice");
 
   const [profile, setProfile] = useState(initialProfile);
   const [account, setAccount] = useState(null);
@@ -434,11 +392,10 @@ function AccountDrawer({ open, suspended, onClose, uid, initialTab = "config", i
   useEffect(() => {
     if (!open) return;
     const requested = initialTab === "profissional" && ["config", "ajuda"].includes(initialProfSection) ? initialProfSection : initialTab;
-    const known = ["config", "dados", "enderecos", "profissional", "corre", "ajuda", "assinaturas", "favoritos", "avaliacoesCliente"];
+    const known = ["config", "dados", "enderecos", "profissional", "corre", "ajuda", "assinaturas", "favoritos", "avaliacoesCliente", "patentes"];
     setTab(known.includes(requested) ? requested : "config");
     setProfSection(requested === "profissional" ? initialProfSection || "perfilProfissional" : "");
     setReturnTab("");
-    setProfessionalProfileStep("choice");
     setAddressAviso("");
     setLogoutConfirmOpen(false);
     setLogoutSubmitting(false);
@@ -475,6 +432,7 @@ function AccountDrawer({ open, suspended, onClose, uid, initialTab = "config", i
         return;
       }
       profileLoadedRef.current = true;
+      const workModes = resolveLegacyAccountState({ sources: [data] });
       const photo = pickFoto(details.fotoURL, data.fotoURL, details.avatar, data.avatar, details.photoURL, data.photoURL);
       const avatarEmoji = details.avatarEmoji || data.avatarEmoji || (!isFotoValor(details.avatar) ? details.avatar : "") || (!isFotoValor(data.avatar) ? data.avatar : "") || "";
       const savedProfile = withoutPortfolioFields(details);
@@ -493,8 +451,8 @@ function AccountDrawer({ open, suspended, onClose, uid, initialTab = "config", i
         visivel: data.visivel ?? details.visivel ?? true,
         notificacoes: data.notificacoes ?? details.notificacoes ?? true,
         pushNotifications: details.pushNotifications || data.pushNotifications || {},
-        isCorre: details.isCorre ?? data.isCorre ?? corre.ativo ?? true,
-        isProfissional: details.isProfissional ?? data.isProfissional ?? professional.ativo ?? false,
+        isCorre: workModes.isCorre,
+        isProfissional: workModes.isProfissional,
         correTitulo: details.correTitulo || corre.titulo || "",
         correBio: details.correBio || corre.bio || "",
         correTransporte: details.correTransporte || corre.transporte || "",
@@ -1044,40 +1002,9 @@ function AccountDrawer({ open, suspended, onClose, uid, initialTab = "config", i
     averageResponseTimeMs: professionalStats.tempoMedioRespostaMs, responseSamples: professionalStats.amostrasResposta,
     returningClients: professionalStats.clientesRecorrentes,
   } : undefined;
-  const selectedWorkMode = profile.isCorre && profile.isProfissional
-    ? "ambos"
-    : profile.isProfissional
-      ? "profissional"
-      : "corre";
-  const setProfessionalWorkMode = (mode) => {
-    setProfile((prev) => ({
-      ...prev,
-      isCorre: mode === "corre" || mode === "ambos",
-      isProfissional: mode === "profissional" || mode === "ambos",
-    }));
-  };
-  const setProfessionalProfileType = (field, checked) => {
-    setProfile((prev) => {
-      const next = { ...prev, [field]: checked };
-      if (!next.isCorre && !next.isProfissional) {
-        return prev;
-      }
-      return next;
-    });
-  };
-  const goProfessionalProfileStep = (step) => {
-    setProfessionalProfileStep(step);
-    window.setTimeout(() => {
-      drawerScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
-    }, 40);
-  };
-  const salvarPerfilProfissional = async () => {
-    if (await salvar()) goProfessionalProfileStep("saved");
-  };
   const profPages = {
     perfilProfissional: {
-      title: "Meu perfil profissional",
-      desc: "Como você trabalha no Corre Aqui.",
+      title: "Meu perfil de trabalho",
     },
     portfolio: {
       title: "Portfólio de serviços",
@@ -1088,12 +1015,15 @@ function AccountDrawer({ open, suspended, onClose, uid, initialTab = "config", i
       desc: "Avaliações de clientes após seus atendimentos.",
     },
   };
-  const currentProfSection = ["perfilProfissional", "portfolio", "avaliacoes"].includes(profSection) ? profSection : "perfilProfissional";
+  const currentProfSection = ["portfolio", "avaliacoes"].includes(profSection) ? profSection : "perfilProfissional";
+  const additionalMode = profSection === "adicionarCorre" ? "corre" : profSection === "adicionarProfissional" ? "profissional" : "";
+  const workSetupReady = Boolean(account && publicWorkProfile.loaded && !publicWorkProfile.error);
   const drawerPages = {
     dados: { title: "Dados pessoais" }, enderecos: { title: "Meus endereços" },
     config: { title: "Configurações" }, ajuda: { title: "Ajuda e suporte" },
     assinaturas: { title: "Assinaturas e benefícios" }, favoritos: { title: "Favoritos" },
     avaliacoesCliente: { title: "Avaliações como cliente", desc: "Avaliações que você enviou após um atendimento." },
+    patentes: { title: "Patentes" },
     excluirConta: { title: "Solicitar exclusão da conta" }, corre: { title: "Perfil Corre" },
   };
   const drawerPage = professionalMode ? profPages[currentProfSection] : drawerPages[tab] || drawerPages.config;
@@ -1226,7 +1156,9 @@ function AccountDrawer({ open, suspended, onClose, uid, initialTab = "config", i
       className={`fixed inset-0 z-[100000] bg-white ${suspended ? "invisible" : ""}`}>
       <motion.aside ref={drawerScrollRef} initial={{ opacity: 0 }} animate={{ opacity: 1 }}
         className="h-[100dvh] w-full overflow-y-auto overscroll-contain bg-white text-slate-950" data-account-page={tab}>
-        <AccountHeader title={drawerPage.title} description={drawerPage.desc} onBack={back} />
+        {!(professionalMode && currentProfSection === "perfilProfissional" && workSetupReady) && !(tab === "patentes" && account) ? (
+          <AccountHeader title={drawerPage.title} description={drawerPage.desc} onBack={back} />
+        ) : null}
         <div className="mx-auto min-h-0 max-w-4xl pb-[max(1rem,env(safe-area-inset-bottom))]">
           {profileSaveError && ['dados', 'corre', 'profissional'].includes(tab) ? (
             <p role="alert" className="mx-3 mt-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-800">{profileSaveError}</p>
@@ -1239,9 +1171,15 @@ function AccountDrawer({ open, suspended, onClose, uid, initialTab = "config", i
               push={{ active: pushAtivo, canUse: pushCanUse, permission: pushPermission, notice: pushAviso, saving: pushSalvando, testing: pushTestando,
                 deviceId: pushInfo.deviceId || "", v2: pushInfo.notificationsV2Enabled, test: testarPush, toggle: (enabled) => enabled ? ativarPush() : desativarPush() }}
               onOpenDados={() => openFromSettings("dados")} onOpenArea={() => {
-                openFromSettings("profissional"); setProfSection("perfilProfissional"); setProfessionalProfileStep("form");
+                openFromSettings("profissional"); setProfSection("perfilProfissional");
               }}
               onLogout={() => { setLogoutError(""); setLogoutConfirmOpen(true); }} onDeleteAccount={() => openFromSettings("excluirConta")} />
+          )}
+          {tab === "patentes" && (
+            <div className="px-3 pt-[max(0.75rem,env(safe-area-inset-top))]">
+              {account ? <PainelPatentes accountStats={account} isProfissional={profile.isProfissional} onBack={back} />
+                : <ListPanelSkeleton label="Carregando patentes" rows={3} />}
+            </div>
           )}
           {tab === "assinaturas" && <main className="mx-auto max-w-3xl px-3 py-4 sm:px-6"><SubscriptionStatusCard /></main>}
           {tab === "ajuda" && <AccountHelp uid={uid} onAssistant={openAssistantHelpCenter}
@@ -1691,231 +1629,29 @@ function AccountDrawer({ open, suspended, onClose, uid, initialTab = "config", i
           {tab === "profissional" && (
             <div className="min-h-[calc(100dvh-7rem)] space-y-3 md:space-y-4">
               {currentProfSection === "perfilProfissional" && (
-                <section data-tutorial="perfil-profissional" className="mx-auto w-full max-w-[430px] rounded-[26px] border border-slate-200 bg-white p-4 text-slate-950 md:max-w-[520px] md:rounded-[32px] md:p-5">
+                <section data-tutorial="perfil-profissional">
+                  {workSetupReady ? (
+                    <WorkProfileSetup
+                      embedded
+                      key={uid + ':' + additionalMode}
+                      uid={uid}
+                      user={auth.currentUser}
+                      account={account}
+                      publicProfile={publicWorkProfile.value}
+                      additionalMode={additionalMode}
+                      onBack={back}
+                      onDone={back}
+                      onSaved={(workFields) => setProfile((previous) => ({ ...previous, ...workFields }))}
+                    />
+                  ) : publicWorkProfile.error || currentPortfolioReadStatus.error ? (
+                    <p role="alert" className="p-4 text-sm text-rose-800">Não foi possível ler o perfil de trabalho. Abra o perfil novamente para tentar.</p>
+                  ) : (
+                    <ListPanelSkeleton label="Carregando perfil de trabalho" rows={3} />
+                  )}
                   {professionalReputation || publicWorkProfile.value ? (
-                    <ProfessionalReputationSummary data-tutorial="reputacao" source={publicWorkProfile.value} reputation={professionalReputation} compact />
-                  ) : !publicWorkProfile.loaded ? <p role="status" className="text-sm text-slate-600">Carregando reputação…</p> : null}
-                  {professionalProfileStep === "choice" && (
-                    <div className="pt-8">
-                      <h3 className="text-xl font-black leading-tight text-blue-950 md:text-2xl">Como você trabalha?</h3>
-                      <p className="mt-2 text-sm font-semibold leading-relaxed text-slate-600">Escolha sua modalidade ou ative as duas.</p>
-
-                      <div className="mt-6 space-y-3">
-                        {[
-                          {
-                            id: "corre",
-                            icon: "corre",
-                            title: WORK_MODALITIES.corre.label,
-                            desc: WORK_MODALITIES.corre.examples,
-                            tone: WORK_MODALITY_TONES.corre,
-                          },
-                          {
-                            id: "profissional",
-                            icon: "profissional",
-                            title: WORK_MODALITIES.profissional.label,
-                            desc: WORK_MODALITIES.profissional.examples,
-                            tone: WORK_MODALITY_TONES.profissional,
-                          },
-                          {
-                            id: "ambos",
-                            icon: "ambos",
-                            title: "Corre e Profissional",
-                            desc: "Tarefas do dia a dia e serviços especializados.",
-                            tone: "bg-slate-100 text-blue-950",
-                          },
-                        ].map((option) => {
-                          const active = selectedWorkMode === option.id;
-                          return (
-                            <button
-                              key={option.id}
-                              type="button"
-                              onClick={() => setProfessionalWorkMode(option.id)}
-                              aria-pressed={active}
-                              className={[
-                                "flex min-h-[64px] w-full items-center gap-3 rounded-xl border bg-white p-2.5 text-left transition active:scale-[0.99]",
-                                active ? "border-blue-300 bg-blue-50" : "border-slate-200 hover:border-blue-200",
-                              ].join(" ")}
-                            >
-                              <span className={["grid h-12 w-12 shrink-0 place-items-center rounded-full", option.tone].join(" ")}>
-                                <WorkModeIcon type={option.icon} />
-                              </span>
-                              <span className="min-w-0 flex-1">
-                                <span className="block text-sm font-black text-blue-950">{option.title}</span>
-                                <span className="mt-1 block text-xs font-semibold leading-snug text-slate-500">{option.desc}</span>
-                              </span>
-                              <span className={["grid h-5 w-5 shrink-0 place-items-center rounded-full border-2", active ? "border-blue-600" : "border-slate-300"].join(" ")}>
-                                {active ? <span className="h-2.5 w-2.5 rounded-full bg-blue-600" /> : null}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => goProfessionalProfileStep("form")}
-                        className="mt-12 h-12 w-full rounded-xl bg-blue-700 text-sm font-black text-white transition hover:bg-blue-800 active:scale-[0.98]"
-                      >
-                        Continuar
-                      </button>
-                    </div>
-                  )}
-
-                  {professionalProfileStep === "form" && (
-                    <div className="space-y-5 pt-8">
-                      <div className="space-y-3">
-                        <div className="flex items-center justify-between gap-3">
-                          <div className="text-sm font-black text-blue-950">Corre rápido <span className="font-semibold text-slate-400">(opcional)</span></div>
-                          <MiniSwitch
-                            checked={profile.isCorre}
-                            onChange={(checked) => setProfessionalProfileType("isCorre", checked)}
-                            label="Ativar Corre rapido"
-                          />
-                        </div>
-
-                        {profile.isCorre && (
-                          <div className="space-y-3">
-                            <Field label="Transporte">
-                              <select
-                                value={profile.correTransporte}
-                                onChange={(e) => setProfile((p) => ({ ...p, correTransporte: e.target.value }))}
-                                className={inputClass("h-12")}
-                              >
-                                <option value="" className="text-black">Selecione</option>
-                                <option value="A pé" className="text-black">A pé</option>
-                                <option value="Bike" className="text-black">Bike</option>
-                                <option value="Moto" className="text-black">Moto</option>
-                                <option value="Carro" className="text-black">Carro</option>
-                                <option value="Van" className="text-black">Van</option>
-                              </select>
-                            </Field>
-
-                            <Field label="Região principal">
-                              <input
-                                value={profile.correRegiao}
-                                onChange={(e) => setProfile((p) => ({ ...p, correRegiao: e.target.value }))}
-                                placeholder="Nova Iguaçu - RJ"
-                                className={inputClass("h-12")}
-                              />
-                            </Field>
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="space-y-3 border-t border-slate-100 pt-5">
-                        <div className="flex items-center justify-between gap-3">
-                          <div className="text-sm font-black text-blue-950">Serviços profissionais <span className="font-semibold text-slate-400">(opcional)</span></div>
-                          <MiniSwitch
-                            checked={profile.isProfissional}
-                            onChange={(checked) => setProfessionalProfileType("isProfissional", checked)}
-                            label="Ativar servicos profissionais"
-                          />
-                        </div>
-
-                        {profile.isProfissional && (
-                          <div className="space-y-3">
-                            <Field label="Profissão principal">
-                              <input
-                                value={profile.titulo}
-                                onChange={(e) => setProfile((p) => ({ ...p, titulo: e.target.value }))}
-                                placeholder="Eletricista"
-                                className={inputClass("h-12")}
-                              />
-                            </Field>
-
-                            <Field label="Região que atende">
-                              <input value={profile.profRegiao} onChange={(event) => setProfile((current) => ({ ...current, profRegiao: event.target.value }))}
-                                placeholder="Ex.: Nova Iguaçu e arredores" maxLength={120} className={inputClass("h-12")} />
-                            </Field>
-
-                            <Field label="Resumo do serviço">
-                              <textarea
-                                value={profile.descricao}
-                                onChange={(e) => setProfile((p) => ({ ...p, descricao: e.target.value }))}
-                                placeholder="Instalações, manutenções e reparos elétricos."
-                                maxLength={120}
-                                className={inputClass("min-h-24 resize-none")}
-                              />
-                              <div className="mt-1 text-right text-[11px] font-bold text-slate-400">
-                                {String(profile.descricao || "").length}/120
-                              </div>
-                            </Field>
-                          </div>
-                        )}
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={salvarPerfilProfissional}
-                        disabled={!account || salvando || fotoSalvando}
-                        className="h-12 w-full rounded-xl bg-blue-700 text-sm font-black text-white transition hover:bg-blue-800 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
-                      >
-                        {salvando || fotoSalvando ? "Salvando..." : "Salvar perfil"}
-                      </button>
-                    </div>
-                  )}
-
-                  {professionalProfileStep === "saved" && (
-                    <div className="pt-10 text-center">
-                      <div className="mx-auto grid h-20 w-20 place-items-center rounded-full bg-emerald-100 text-emerald-600">
-                        <WorkModeIcon type="check" />
-                      </div>
-                      <h3 className="mt-5 text-xl font-black text-blue-950">Perfil salvo!</h3>
-                      <p className="mx-auto mt-2 max-w-[240px] text-sm font-semibold leading-relaxed text-slate-500">
-                        Seu perfil está pronto para aparecer para clientes.
-                      </p>
-
-                      <div className="mt-8 space-y-3 text-left">
-                        {profile.isCorre && (
-                          <div className="flex items-center gap-3 rounded-[18px] border border-slate-200 bg-white p-3 shadow-sm">
-                            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-blue-600 text-white">
-                              <WorkModeIcon type="corre" />
-                            </span>
-                            <div className="min-w-0 flex-1">
-                              <div className="text-sm font-black text-blue-950">Corre rápido</div>
-                              <div className="mt-0.5 truncate text-xs font-semibold text-slate-500">
-                                {(profile.correTransporte || "Transporte")} • {(profile.correRegiao || profile.cidade || "Região")}
-                              </div>
-                            </div>
-                            <span className="rounded-full bg-emerald-100 px-2 py-1 text-[10px] font-black text-emerald-700">Ativo</span>
-                          </div>
-                        )}
-
-                        {profile.isProfissional && (
-                          <div className="flex items-center gap-3 rounded-[18px] border border-slate-200 bg-white p-3 shadow-sm">
-                            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-emerald-500 text-white">
-                              <WorkModeIcon type="profissional" />
-                            </span>
-                            <div className="min-w-0 flex-1">
-                              <div className="text-sm font-black text-blue-950">Serviços profissionais</div>
-                              <div className="mt-0.5 truncate text-xs font-semibold text-slate-500">
-                                {profile.titulo || "Profissional"}
-                              </div>
-                              {profile.descricao ? (
-                                <div className="mt-1 line-clamp-2 text-xs font-semibold leading-snug text-slate-500">{profile.descricao}</div>
-                              ) : null}
-                            </div>
-                            <span className="rounded-full bg-emerald-100 px-2 py-1 text-[10px] font-black text-emerald-700">Ativo</span>
-                          </div>
-                        )}
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={back}
-                        className="mt-8 h-12 w-full rounded-xl bg-blue-700 text-sm font-black text-white transition hover:bg-blue-800 active:scale-[0.98]"
-                      >
-                        Voltar
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => goProfessionalProfileStep("form")}
-                        className="mt-3 w-full text-sm font-black text-blue-700"
-                      >
-                        Editar perfil
-                      </button>
-                    </div>
-                  )}
+                    <ProfessionalReputationSummary data-tutorial="reputacao" source={publicWorkProfile.value}
+                      reputation={professionalReputation} compact className="mx-auto max-w-xl border-t border-slate-200 px-4 py-3" />
+                  ) : null}
                 </section>
               )}
 

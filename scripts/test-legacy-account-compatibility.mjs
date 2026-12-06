@@ -62,7 +62,7 @@ assert.match(map, /\[LEGACY_ONLINE\]/, 'trace A/B possui marcador dedicado')
 for (const field of ['legacyRoleDetected', 'canonicalRole', 'publicProfileExists', 'normalizationResult', 'eligible', 'setAttempted', 'setSucceeded', 'heartbeatStarted']) {
   assert.match(map, new RegExp(field), `trace online inclui ${field}`)
 }
-assert.match(modeGate, /resolveLegacyAccountState/)
+assert.match(modeGate, /WorkProfileSetup/)
 assert.match(map, /uid:\s*meuId[\s\S]*sessionStorage\.setItem/, 'estado de lista é associado à conta atual')
 assert.match(map, /readListState\(window\.sessionStorage, meuId, entryMode\)/, 'restauração de filtros usa a conta e o modo de entrada')
 assert.match(map, /<ModalIA[\s\S]*meuId=\{meuId\}[\s\S]*meuNome=\{meuNome\}/, 'writer recebe identidade reativa da autenticação')
