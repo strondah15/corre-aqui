@@ -66,7 +66,8 @@ if (String(process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT || PRO
   throw new Error('Projeto inesperado. O teste de Rules exige o projeto isolado demo-corre-aqui-security.')
 }
 
-const rules = await readFile(new URL('../database.rules.json', import.meta.url), 'utf8')
+const rulesFile = process.env.CORRE_AQUI_EMULATOR_RULES_FILE || new URL('../database.rules.json', import.meta.url)
+const rules = await readFile(rulesFile, 'utf8')
 const testEnv = await initializeTestEnvironment({
   projectId: PROJECT_ID,
   database: {
